@@ -34,7 +34,7 @@ const now = () => (Date.now() - t0) / 1000;
 await context.addInitScript(() => {
   const css = `
     #__cap{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:2147483647;max-width:88%;
-      background:rgba(17,17,17,.88);color:#fff;font:600 24px/1.35 system-ui,sans-serif;padding:12px 22px;border-radius:14px;
+      background:rgba(17,17,17,.88);color:#fff;font:600 21px/1.35 system-ui,sans-serif;padding:10px 20px;border-radius:14px;
       text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.3);transition:opacity .3s;pointer-events:none}
     #__cap:empty{opacity:0}
     #__cur{position:fixed;z-index:2147483647;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;
@@ -57,11 +57,32 @@ await context.addInitScript(() => {
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', boot); else boot();
 });
 
+// Narration: one audio clip per scene; each scene lasts at least as long as its clip.
+const FFMPEG = process.env.FFMPEG || 'ffmpeg';
+const narration = JSON.parse(fs.readFileSync('narration.json', 'utf8'));
+const clipLen = (id) => {
+  const info = execSync(`"${FFMPEG}" -i audio/${id}.mp3 2>&1 || true`).toString();
+  const m = info.match(/Duration: (\d+):(\d+):([\d.]+)/);
+  return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : 0;
+};
+const scenes = Object.fromEntries(narration.scenes.map((x) => [x.id.slice(0, 2), { ...x, len: clipLen(x.id) }]));
+const marks = [];
+let sceneEnd = 0;
+
 const page = await context.newPage();
 let currentCap = '';
 const applyCap = () => page.evaluate((t) => window.__cap && window.__cap(t), currentCap).catch(() => {});
 page.on('domcontentloaded', applyCap); // captions follow across origins (e.g. the mail viewer)
 const cap = async (text) => { log('📝', text); currentCap = text; await applyCap(); };
+const settle = async () => { while (now() < sceneEnd + 0.35) await sleep(50); };
+// Starts scene NN: waits for the previous narration to finish, shows its caption, marks the time.
+async function scene(n) {
+  await settle();
+  const sc = scenes[n];
+  marks.push([sc.id, now()]);
+  sceneEnd = now() + sc.len;
+  await cap(sc.text);
+}
 const slowScroll = async (px, ms = 1500) => {
   const steps = 30;
   for (let i = 0; i < steps; i++) { await page.mouse.wheel(0, px / steps); await sleep(ms / steps); }
@@ -72,6 +93,7 @@ const click = async (loc) => { await loc.scrollIntoViewIfNeeded(); await loc.hov
 // Wait for something that depends on a person (a payment). The middle of the wait gets cut.
 async function waitFor(label, fn, { keepStart = 3, keepEnd = 3, timeout = 15 * 60_000 } = {}) {
   const start = now();
+  keepStart = Math.max(keepStart, sceneEnd - start + 0.5); // never cut while the voice is talking
   log('⏳', label);
   await fn(timeout);
   const end = now();
@@ -117,46 +139,39 @@ async function buy(productName) {
 const paidText = page.getByText('¡Pago completo!', { exact: false });
 
 try {
-  // 1 · The problem
   await go(BASE);
-  await cap('Las tiendas en línea pagan ~3.5% de comisión por cada venta con tarjeta.');
-  await sleep(3500);
-  await slowScroll(450, 2500);
-  await cap('CoDi, de Banxico, cobra 0% y el dinero llega en segundos. CoDi Checkout lo trae a WooCommerce.');
-  await sleep(3500);
+  await scene('01');                                  // the problem
+  await sleep(1500);
+  await slowScroll(450, 3000);
+  await scene('02');                                  // CoDi + what we built
+  await slowScroll(-450, 3000);
 
-  // 2 · Pay with CoDi
-  await cap('El cliente compra como siempre y elige "Paga con CoDi".');
+  await scene('03');                                  // buy, choose CoDi
   const guia = await buy('Guía PDF');
-  await cap('Escanea el QR con la app de su banco… (pago real)');
   await page.locator('.codi-qr').first().scrollIntoViewIfNeeded();
+  await scene('04');                                  // scan the QR (real payment)
   await waitFor('pago de la Guía', async (timeout) => {
     if (DRY) { await sleep(4000); simulate(guia); }
     await paidText.waitFor({ timeout });
   });
-  await cap('¡Listo! El pedido se confirma solo, sin capturar tarjeta.');
-  await sleep(3500);
+  await scene('05');                                  // confirmed
+  await sleep(1500);
 
-  // 3 · Digital delivery
-  await cap('Producto digital: la descarga le llega por correo en cuanto se confirma el pago.');
+  await scene('06');                                  // download by email
   await go(MAIL);
   await sleep(1500);
-  // the customer's "order complete" email (it carries the download link)
   const msg = page.locator('.message, a, tr').filter({ hasText: 'ana@ejemplo.com' })
     .filter({ hasText: /en camino|complet/i }).first();
   if (await msg.count()) await click(msg);
-  await sleep(2500);
-  const frame = page.frameLocator('iframe').first();
-  const dl = frame.getByText(/Descargas|Descargar/i).first();
+  await sleep(2000);
+  const dl = page.frameLocator('iframe').first().getByText(/Descargas|Descargar/i).first();
   if (await dl.count().catch(() => 0)) await dl.scrollIntoViewIfNeeded().catch(() => {});
-  await sleep(4000);
 
-  // 4 · Split the bill
-  await cap('Lo que nos hace únicos: pagar entre varios.');
+  await scene('07');                                  // split the bill
   const pizza = await buy('Pizza para compartir');
   await click(page.locator('#codi-split summary').first());
-  await sleep(800);
-  await cap('Dividen la cuenta: a uno le llega el cobro directo a su celular, el otro paga con QR.');
+  await sleep(600);
+  await scene('08');                                  // one phone, one QR
   const phone = page.locator('#codi-split-phones input').first();
   if (DRY) {
     await phone.pressSequentially('5512345678', { delay: 80 });
@@ -169,51 +184,50 @@ try {
       }, null, { timeout, polling: 300 });
     }, { keepStart: 1, keepEnd: 2 });
   }
-  await sleep(800);
+  await sleep(600);
   await click(page.getByRole('button', { name: /dividir el pago/i }).first());
   await page.waitForSelector('.codi-parts', { timeout: 60_000 });
-  await sleep(1500);
-  await cap('Persona 1 acepta el cobro en su app · Persona 2 escanea su QR (pagos reales)');
   await page.locator('.codi-parts').scrollIntoViewIfNeeded();
+  await scene('09');                                  // each pays their share
   await waitFor('los dos pagos de la pizza', async (timeout) => {
     if (DRY) { await sleep(3000); simulate(pizza, '?part=1'); }
-    await page.locator('.codi-part.is-paid, .codi-part:has-text("Pagado")').first().waitFor({ timeout });
+    await page.locator('.codi-part.is-paid').first().waitFor({ timeout });
     if (DRY) { await sleep(3000); simulate(pizza, '?part=2'); }
     await paidText.waitFor({ timeout });
   }, { keepStart: 3, keepEnd: 4 });
-  await cap('Cada quien pagó su parte y el pedido se confirmó solo al completar el total.');
-  await sleep(3500);
+  await sleep(1500);
 
-  // 5 · For the store owner
-  await cap('Para la tienda: se instala como cualquier plugin y se configura en un minuto.');
+  await scene('10');                                  // for the store owner
   await go(`${BASE}/wp-login.php`);
   await page.locator('#user_login').pressSequentially(ADMIN_USER, { delay: 40 });
-  if (ADMIN_PASS) await page.locator('#user_pass').fill(ADMIN_PASS);
-  else await waitFor('que escribas la contraseña del usuario jurado', async (timeout) => {
-    await page.locator('#user_pass').click();
-    await page.waitForURL(/wp-admin/, { timeout });
-  }, { keepStart: 1, keepEnd: 1 });
-  if (ADMIN_PASS) { await click(page.locator('#wp-submit')); await page.waitForURL(/wp-admin/); }
+  if (ADMIN_PASS) {
+    await page.locator('#user_pass').fill(ADMIN_PASS);
+    await click(page.locator('#wp-submit'));
+    await page.waitForURL(/wp-admin/);
+  } else {
+    await waitFor('que escribas la contraseña del usuario jurado', async (timeout) => {
+      await page.locator('#user_pass').click();
+      await page.waitForURL(/wp-admin/, { timeout });
+    }, { keepStart: 1, keepEnd: 1 });
+  }
   await go(`${BASE}/wp-admin/admin.php?page=wc-settings&tab=checkout&section=codi`);
   await click(page.locator('#codi-test-connection'));
   await page.getByText(/Conectado/).first().waitFor({ timeout: 20_000 });
-  await sleep(2500);
-  await slowScroll(500, 2500);
-  await sleep(1500);
-  await cap('Cada pedido muestra el cobro en vivo: quién pagó, cuánto y la transacción.');
+  await sleep(1200);
+  await slowScroll(500, 2000);
+
+  await scene('11');                                  // live status on each order
   await go(`${BASE}/wp-admin/admin.php?page=wc-orders&action=edit&id=${pizza}`);
   await page.locator('#codi-checkout-status').scrollIntoViewIfNeeded().catch(() => {});
-  await sleep(5000);
 
-  // 6 · How it's built
-  await cap('Por dentro: Lambda en Python, API Gateway y DynamoDB en AWS, desplegado con CDK.');
+  await scene('12');                                  // how it's built
   await go(REPO);
   await sleep(2500);
-  await slowScroll(900, 3500);
-  await cap('Webhooks firmados, sin pagos duplicados y proveedor intercambiable. Código abierto.');
-  await sleep(4000);
-  await cap('CoDi Checkout para WooCommerce · Hackatón México 2026');
-  await sleep(3500);
+  await slowScroll(900, 6000);
+  await scene('13');                                  // closing
+  await slowScroll(-900, 2500);
+  await settle();
+  await sleep(1200);
 } catch (e) {
   console.error('❌', e.message);
   await page.screenshot({ path: 'out/error.png' }).catch(() => {});
@@ -224,5 +238,6 @@ try {
   await browser.close();
   if (video) fs.renameSync(await video.path(), 'out/raw.webm');
   fs.writeFileSync('out/cuts.json', JSON.stringify(cuts));
+  fs.writeFileSync('out/marks.json', JSON.stringify(marks));
   log('🎬 out/raw.webm', `(${Math.round(now())}s)`, 'recortes:', JSON.stringify(cuts.map((c) => c.map(Math.round))));
 }

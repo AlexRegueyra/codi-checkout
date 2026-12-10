@@ -7,3 +7,4 @@ dist/
 .pytest_cache/
 video/node_modules/
 video/out/
+video/audio/

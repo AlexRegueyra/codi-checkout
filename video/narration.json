@@ -1,0 +1,67 @@
+{
+  "_note": "Narración del video por escena (español de México). record.mjs espera en cada escena lo que dure su audio (audio/<id>.mp3).",
+  "scenes": [
+    {
+      "id": "01-problema",
+      "text": "Cada vez que una tienda en línea en México cobra con tarjeta, pierde alrededor de tres punto cinco por ciento de la venta en comisiones."
+    },
+    {
+      "id": "02-codi",
+      "text": "CoDi, el sistema de pagos de Banxico, cobra cero comisión y el dinero llega en segundos. Pero casi ninguna tienda lo acepta. Por eso creamos CoDi Checkout para WooCommerce.",
+      "model": "eleven_v3"
+    },
+    {
+      "id": "03-compra",
+      "text": "El cliente compra como siempre, y en el checkout elige Paga con CoDi."
+    },
+    {
+      "id": "04-qr",
+      "text": "Escanea el código con la app de su banco y confirma. Este es un pago real."
+    },
+    {
+      "id": "05-confirmado",
+      "text": "Listo. Sin capturar tarjeta, el pedido se confirma solo en segundos."
+    },
+    {
+      "id": "06-correo",
+      "text": "Y si es un producto digital, la descarga le llega por correo en cuanto se confirma el pago."
+    },
+    {
+      "id": "07-entre-varios",
+      "text": "Ahora, lo que nos hace diferentes: pagar entre varios. Una pizza, un regalo, la cuenta con amigos."
+    },
+    {
+      "id": "08-dividir",
+      "text": "Dividen la cuenta. A uno le llega el cobro directo a la app de su banco, con solo poner su celular. El otro paga con su propio QR."
+    },
+    {
+      "id": "09-pagan",
+      "text": "Cada quien paga su parte, y cuando entra el total, el pedido se confirma."
+    },
+    {
+      "id": "10-tienda",
+      "text": "Para la tienda, es un plugin: se sube, se pegan dos datos y se prueba la conexión con un clic."
+    },
+    {
+      "id": "11-pedido",
+      "text": "Cada pedido muestra el cobro en vivo: quién ya pagó, cuánto y con qué transacción."
+    },
+    {
+      "id": "12-aws",
+      "text": "Por dentro, corre en AWS: Lambda en Python, API Gateway y DynamoDB, todo desplegado con CDK. Verifica la firma de cada webhook, nunca cuenta un pago dos veces, y el proveedor de pagos es intercambiable.",
+      "model": "eleven_v3"
+    },
+    {
+      "id": "13-cierre",
+      "text": "CoDi Checkout para WooCommerce. Cobra sin comisiones. El código es abierto.",
+      "model": "eleven_v3"
+    }
+  ],
+  "pronunciation": {
+    "Banxico": "Banjico"
+  },
+  "voice": {
+    "id": "NWqMOQLlMBaUbjKYdhbW",
+    "name": "Alejandro - Expressive and Polished"
+  }
+}
