@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (pruebas en Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - run: pip install -r backend/requirements-dev.txt
+      - run: pytest -q backend/tests
+
+  infra:
+    name: Infraestructura (cdk synth)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r backend/requirements.txt
+      - name: cdk synth (sin credenciales de AWS)
+        working-directory: backend
+        run: npx --yes aws-cdk@2 synth --quiet
+        env:
+          CDK_DEFAULT_ACCOUNT: "111111111111"
+          CDK_DEFAULT_REGION: us-east-2
+
+  plugin:
+    name: Plugin de WordPress (sintaxis PHP y Plugin Check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sintaxis PHP 8.0 a 8.3
+        run: |
+          for v in 8.0 8.3; do
+            docker run --rm -v "$PWD/plugin:/p" php:$v-cli sh -c 'find /p -name "*.php" -print0 | xargs -0 -n1 php -l' | grep -v "^No syntax errors" && exit 1 || echo "PHP $v OK"
+          done
+      - name: Plugin Check (revisión oficial de WordPress)
+        uses: wordpress/plugin-check-action@v1
+        with:
+          build-dir: plugin/codi-checkout
+          exclude-checks: trademarks
