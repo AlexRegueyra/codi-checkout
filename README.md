@@ -2,7 +2,7 @@
 
 Plugin de WordPress que permite a cualquier tienda WooCommerce **cobrar con CoDi** (el sistema de cobros digitales de Banxico) usando la [API de Pey](https://docs.pey.mx). El cliente escanea un QR con la app de su banco y el pedido se confirma solo en segundos. **Sin comisiones de tarjeta.**
 
-> Proyecto para el **Hackatón México 2026**: participa en el premio general y en el **Bounty de WordPress**.
+> Construido para el **[Hackatón México 2026](https://pey.build)** · Categoría: **Bounty de WordPress** · Hecho con la [API de Pey](https://docs.pey.mx).
 
 ## Qué hace
 
