@@ -44,6 +44,7 @@
         if (resplit && Number(d.paidTotal) > 0) resplit.remove();
         if (d.status === 'PAID') {
           done = true;
+          document.cookie = cookie + 0;
           document.getElementById('codi-box').classList.add('codi-paid');
           statusEl.textContent = __('Payment complete! Your order is confirmed.', 'codi-checkout');
           setTimeout(function () { location.reload(); }, 2500);
@@ -151,6 +152,12 @@
         });
     });
   }
+
+  // Remember this pending payment so every store page can link back to it (see wp_footer bar).
+  var cookie = 'codi_pending=' + cfg.orderId + '.' + cfg.key + '; path=/; SameSite=Lax; max-age=';
+  document.cookie = cookie + 86400;
+  var cancelLink = document.querySelector('#codi-cancel a');
+  if (cancelLink) cancelLink.addEventListener('click', function () { document.cookie = cookie + 0; });
 
   poll();
   tick();

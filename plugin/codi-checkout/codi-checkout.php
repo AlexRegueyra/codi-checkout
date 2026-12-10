@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CoDi Checkout for WooCommerce
  * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
- * Version: 0.5.2
+ * Version: 0.5.3
  * Requires at least: 6.4
  * Requires PHP: 8.0
  * License: MIT
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
-define('CODI_CHECKOUT_VERSION', '0.5.2');
+define('CODI_CHECKOUT_VERSION', '0.5.3');
 
 add_action('init', function () {
     load_plugin_textdomain('codi-checkout', false, dirname(plugin_basename(__FILE__)) . '/languages');
@@ -204,6 +204,27 @@ add_filter('woocommerce_order_email_verification_required', function ($required,
     }
     return $required;
 }, 10, 3);
+
+// "You have a pending payment" bar on every store page, so a customer who left the payment page
+// can get back to it. The payment page stores "<order id>.<order key>" in a cookie (codi.js).
+add_action('wp_footer', function () {
+    if (empty($_COOKIE['codi_pending']) || !function_exists('wc_get_order') || is_order_received_page()) {
+        return;
+    }
+    [$id, $key] = array_pad(explode('.', sanitize_text_field(wp_unslash($_COOKIE['codi_pending'])), 2), 2, '');
+    $order = wc_get_order(absint($id));
+    if (!$order || !hash_equals($order->get_order_key(), $key) || $order->get_payment_method() !== 'codi'
+        || !$order->has_status('pending')) {
+        echo "<script>document.cookie='codi_pending=; path=/; max-age=0; SameSite=Lax';</script>";
+        return;
+    }
+    ?>
+    <div id="codi-pending-bar" role="status" style="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:99999;display:flex;gap:12px;align-items:center;max-width:calc(100% - 24px);background:#111;color:#fff;padding:10px 12px 10px 16px;border-radius:999px;box-shadow:0 6px 24px rgba(0,0,0,.25);font-size:15px">
+        <span>⏳ <?php /* translators: %s: order number */ echo esc_html(sprintf(__('You have a pending CoDi payment for order #%s', 'codi-checkout'), $order->get_order_number())); ?></span>
+        <a href="<?php echo esc_url($order->get_checkout_order_received_url()); ?>" style="background:#fff;color:#111;padding:6px 14px;border-radius:999px;font-weight:600;text-decoration:none;white-space:nowrap"><?php esc_html_e('Go to my payment', 'codi-checkout'); ?></a>
+    </div>
+    <?php
+});
 
 // Never let a customer cancel an order that already received part of its payment.
 add_filter('woocommerce_valid_order_statuses_for_cancel', function ($statuses, $order = null) {
