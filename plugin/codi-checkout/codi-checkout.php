@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CoDi Checkout for WooCommerce
  * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
- * Version: 0.3.0
+ * Version: 0.4.0
  * Requires at least: 6.4
  * Requires PHP: 8.0
  * License: MIT
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
-define('CODI_CHECKOUT_VERSION', '0.3.0');
+define('CODI_CHECKOUT_VERSION', '0.4.0');
 
 add_action('init', function () {
     load_plugin_textdomain('codi-checkout', false, dirname(plugin_basename(__FILE__)) . '/languages');
@@ -153,10 +153,30 @@ function codi_checkout_sweep()
         'date_created' => '>' . (time() - DAY_IN_SECONDS),
         'limit' => 25,
     ]);
+    // Recently cancelled orders too: a bank can still accept a QR scanned just before cancelling.
+    $orders = array_merge($orders, wc_get_orders([
+        'status' => ['cancelled'],
+        'payment_method' => 'codi',
+        'date_modified' => '>' . (time() - 2 * HOUR_IN_SECONDS),
+        'limit' => 25,
+    ]));
     foreach ($orders as $order) {
         $gateway->sync_order($order);
     }
 }
+
+// Never let a customer cancel an order that already received part of its payment.
+add_filter('woocommerce_valid_order_statuses_for_cancel', function ($statuses, $order = null) {
+    if (!$order || $order->get_payment_method() !== 'codi' || !($gateway = codi_checkout_gateway())) {
+        return $statuses;
+    }
+    try {
+        $charge = $gateway->fetch_charge($order);
+    } catch (Exception $e) {
+        return []; // can't verify: don't cancel
+    }
+    return ($charge && ((float) $charge['paidTotal'] > 0 || $charge['status'] !== 'PENDING')) ? [] : $statuses;
+}, 10, 2);
 
 // ---------------------------------------------------------------- admin
 

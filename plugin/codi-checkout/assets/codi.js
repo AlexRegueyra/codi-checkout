@@ -38,6 +38,8 @@
         var d = res && res.data;
         if (!d) return;
         renderParts(d);
+        var cancel = document.getElementById('codi-cancel');
+        if (cancel && Number(d.paidTotal) > 0) cancel.remove();
         if (d.status === 'PAID') {
           done = true;
           document.getElementById('codi-box').classList.add('codi-paid');

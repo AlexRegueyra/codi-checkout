@@ -28,3 +28,6 @@
 .codi-renew { margin-left: .5rem; }
 
 .codi-push-error { font-size: .85em; color: #8a4b00; background: #fff4e0; border-radius: 8px; padding: .5em .7em; margin: .4em 0; }
+
+.codi-cancel { text-align: center; margin-top: 1em; font-size: .85em; }
+.codi-cancel a { color: #757575; }

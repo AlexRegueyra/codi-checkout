@@ -176,7 +176,12 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
     {
         $order = wc_get_order($order_id);
         try {
-            $this->create_charge($order);
+            // Coming back to an order that already has a CoDi request (e.g. "Pay" from My account):
+            // reuse it while it is valid or already received money, so nobody gets charged twice.
+            if (!$this->reusable_charge($order)) {
+                $this->create_charge($order);
+                $this->send_payment_link($order);
+            }
         } catch (Exception $e) {
             wc_add_notice(__('We could not create your CoDi QR:', 'codi-checkout') . ' ' . $e->getMessage(), 'error');
             return ['result' => 'failure'];
@@ -188,6 +193,39 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         }
 
         return ['result' => 'success', 'redirect' => $this->get_return_url($order)];
+    }
+
+    /** True when the order's current charge should be shown again instead of creating a new one. */
+    private function reusable_charge($order)
+    {
+        $charge_id = $order->get_meta('_codi_charge_id');
+        if (!$charge_id) {
+            return false;
+        }
+        if ((int) $order->get_meta('_codi_expires_at') > time()) {
+            return true;
+        }
+        $current = $this->api('GET', '/charges/' . rawurlencode($charge_id));
+        return $current['status'] !== 'PENDING' || (float) $current['paidTotal'] > 0;
+    }
+
+    /** Email the customer the link back to their QR page (once per order), in case they leave it. */
+    public function send_payment_link($order)
+    {
+        $to = $order->get_billing_email();
+        if (!$to || $order->get_meta('_codi_link_sent') || !function_exists('WC')) {
+            return;
+        }
+        $mailer = WC()->mailer();
+        /* translators: %s: order number */
+        $subject = sprintf(__('Your CoDi payment for order #%s', 'codi-checkout'), $order->get_order_number());
+        $url = esc_url($order->get_checkout_order_received_url());
+        $body = '<p>' . esc_html__('Your order is waiting for payment. If you closed the page, open this link to see your CoDi QR again (or split the bill):', 'codi-checkout') . '</p>'
+            . '<p><a href="' . $url . '" style="font-weight:bold">' . esc_html__('Go to my payment', 'codi-checkout') . '</a></p>'
+            . '<p>' . esc_html__('If the code expired, you can generate a new one from that page. If you already paid, ignore this email: we will confirm your order automatically.', 'codi-checkout') . '</p>';
+        $mailer->send($to, $subject, $mailer->wrap_message(__('Pay with CoDi', 'codi-checkout'), $body));
+        $order->update_meta_data('_codi_link_sent', time());
+        $order->save();
     }
 
     /** Create a backend charge (one Pey QR) for the order's total and store it on the order. */
@@ -269,6 +307,11 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         if ($charge['status'] === 'PAID') {
             // The browser poll and the cron sweep can race: re-read and complete only once.
             $fresh = wc_get_order($order->get_id());
+            if ($fresh->has_status('cancelled')) {
+                // Paid after the customer cancelled (the bank accepted it before the QR expired):
+                // keep the money and the sale, and tell the store.
+                $fresh->update_status('pending', __('CoDi payment arrived after the order was cancelled; reopening it.', 'codi-checkout'));
+            }
             if (!$fresh->is_paid()) {
                 $tx = end($charge['transactions']);
                 $fresh->payment_complete($tx['transactionId'] ?? '');
@@ -299,7 +342,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
 
     private function render_qr($order)
     {
-        if (!$order || $order->is_paid()) {
+        if (!$order || $order->is_paid() || $order->has_status('cancelled')) {
             return;
         }
         $img = $order->get_meta('_codi_qr_image');
@@ -371,6 +414,10 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                 </details>
             <?php endif; ?>
             <p class="codi-timer" id="codi-timer"></p>
+            <?php if (!array_filter((array) $parts, fn($p) => !empty($p['paid']))) : ?>
+                <p class="codi-cancel" id="codi-cancel"><a href="<?php echo esc_url($order->get_cancel_order_url(wc_get_cart_url())); ?>"
+                   onclick="return confirm(<?php echo esc_attr(wp_json_encode(__('Cancel this order? The QR codes will stop working.', 'codi-checkout'))); ?>)"><?php esc_html_e('I don’t want to pay — cancel order', 'codi-checkout'); ?></a></p>
+            <?php endif; ?>
         </section>
         <?php
     }
