@@ -1,0 +1,374 @@
+<?php
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+class WC_Gateway_CoDi extends WC_Payment_Gateway
+{
+    public function __construct()
+    {
+        $this->id = 'codi';
+        $this->method_title = 'CoDi (Pey)';
+        $this->method_description = __('Charge with a CoDi QR: the customer pays from their banking app and the order confirms itself. No card fees.', 'codi-checkout');
+        $this->has_fields = false;
+
+        $this->init_form_fields();
+        $this->init_settings();
+
+        $this->title = $this->get_option('title');
+        $this->description = $this->get_option('description');
+
+        add_action('woocommerce_update_options_payment_gateways_' . $this->id, [$this, 'process_admin_options']);
+        add_action('woocommerce_thankyou_' . $this->id, [$this, 'thankyou_page']);
+        add_action('woocommerce_view_order', [$this, 'view_order_page']);
+    }
+
+    public function init_form_fields()
+    {
+        $this->form_fields = [
+            'enabled' => [
+                'title' => __('Enable', 'codi-checkout'),
+                'type' => 'checkbox',
+                'label' => __('Accept CoDi payments', 'codi-checkout'),
+                'default' => 'yes',
+            ],
+            'title' => [
+                'title' => __('Title', 'codi-checkout'),
+                'type' => 'text',
+                'default' => __('Pay with CoDi (transfer from your bank)', 'codi-checkout'),
+            ],
+            'description' => [
+                'title' => __('Description', 'codi-checkout'),
+                'type' => 'textarea',
+                'default' => __('After you confirm you will see a QR code. Scan it with your banking app and your order is confirmed in seconds.', 'codi-checkout'),
+            ],
+            'backend_url' => [
+                'title' => __('Backend URL', 'codi-checkout'),
+                'type' => 'text',
+                'description' => __('The ApiUrl printed by `cdk deploy`.', 'codi-checkout'),
+            ],
+            'store_key' => [
+                'title' => __('Store key', 'codi-checkout'),
+                'type' => 'password',
+                'description' => __('The value stored in /codi-checkout/store-key.', 'codi-checkout'),
+            ],
+            'test_connection' => [
+                'title' => __('Connection', 'codi-checkout'),
+                'type' => 'codi_test',
+            ],
+            'options_title' => [
+                'title' => __('Payment options', 'codi-checkout'),
+                'type' => 'title',
+            ],
+            'expiration_minutes' => [
+                'title' => __('Minutes to pay', 'codi-checkout'),
+                'type' => 'number',
+                'default' => '15',
+                'custom_attributes' => ['min' => 6, 'max' => 60, 'step' => 1],
+                'description' => __('How long each QR or payment request stays valid (6 to 60).', 'codi-checkout'),
+            ],
+            'bank_account_id' => [
+                'title' => __('Destination account (optional)', 'codi-checkout'),
+                'type' => 'text',
+                'description' => __('Provider ID of the bank account that receives the money. Empty: the account linked to the API key.', 'codi-checkout'),
+            ],
+            'max_parts' => [
+                'title' => __('Max people when splitting', 'codi-checkout'),
+                'type' => 'number',
+                'default' => '10',
+                'custom_attributes' => ['min' => 2, 'max' => 10, 'step' => 1],
+                'description' => __('Customers can split the bill among up to this many people (2 to 10).', 'codi-checkout'),
+            ],
+        ];
+    }
+
+    public function is_available()
+    {
+        return parent::is_available()
+            && get_woocommerce_currency() === 'MXN'
+            && $this->get_option('backend_url')
+            && $this->get_option('store_key');
+    }
+
+    /** Per-store options sent with every request; the backend clamps them to safe ranges. */
+    public function store_options()
+    {
+        return [
+            'expiresIn' => max(6, min(60, (int) $this->get_option('expiration_minutes', 15))) * 60,
+            'account' => trim((string) $this->get_option('bank_account_id', '')),
+            'maxParts' => max(2, min(10, (int) $this->get_option('max_parts', 10))),
+        ];
+    }
+
+    /** Renders the "Test connection" row in the settings screen. */
+    public function generate_codi_test_html($key, $data)
+    {
+        ob_start(); ?>
+        <tr valign="top">
+            <th scope="row" class="titledesc"><?php echo esc_html($data['title']); ?></th>
+            <td class="forminp">
+                <button type="button" class="button" id="codi-test-connection"
+                        data-nonce="<?php echo esc_attr(wp_create_nonce('codi_test')); ?>">
+                    <?php esc_html_e('Test connection', 'codi-checkout'); ?>
+                </button>
+                <span id="codi-test-result" style="margin-left:.75em"></span>
+                <p class="description"><?php esc_html_e('Save your changes first, then test.', 'codi-checkout'); ?></p>
+                <script>
+                document.getElementById('codi-test-connection').addEventListener('click', function () {
+                    var out = document.getElementById('codi-test-result');
+                    out.textContent = '…';
+                    fetch(ajaxurl + '?action=codi_test_connection&_wpnonce=' + this.dataset.nonce, { credentials: 'same-origin' })
+                        .then(function (r) { return r.json(); })
+                        .then(function (r) { out.textContent = r.data.message; out.style.color = r.success ? '#008a20' : '#b32d2e'; })
+                        .catch(function () { out.textContent = '✗'; });
+                });
+                </script>
+            </td>
+        </tr>
+        <?php
+        return ob_get_clean();
+    }
+
+    /** Calls the backend health check. Returns [ok, message]. */
+    public function test_connection()
+    {
+        if (!$this->get_option('backend_url') || !$this->get_option('store_key')) {
+            return [false, __('Fill in the backend URL and the store key, then save.', 'codi-checkout')];
+        }
+        try {
+            $h = $this->api('GET', '/health');
+        } catch (Exception $e) {
+            return [false, sprintf(__('✗ Could not connect: %s', 'codi-checkout'), $e->getMessage())];
+        }
+        if (empty($h['ok'])) {
+            return [false, sprintf(__('✗ Backend reached, but the payment provider is not configured (%s).', 'codi-checkout'), $h['error'] ?? ($h['provider'] ?? '?'))];
+        }
+        return [true, sprintf(__('✓ Connected. Payment provider: %s', 'codi-checkout'), $h['provider'])];
+    }
+
+    private function api($method, $path, $body = null)
+    {
+        $args = [
+            'method' => $method,
+            'timeout' => 25,
+            'headers' => [
+                'x-store-key' => $this->get_option('store_key'),
+                'Content-Type' => 'application/json',
+            ],
+        ];
+        if ($body !== null) {
+            $args['body'] = wp_json_encode($body);
+        }
+        $res = wp_remote_request(untrailingslashit($this->get_option('backend_url')) . $path, $args);
+        if (is_wp_error($res)) {
+            throw new Exception($res->get_error_message());
+        }
+        $code = wp_remote_retrieve_response_code($res);
+        $data = json_decode(wp_remote_retrieve_body($res), true);
+        if ($code >= 300) {
+            throw new Exception($data['error'] ?? "HTTP $code");
+        }
+        return $data;
+    }
+
+    public function process_payment($order_id)
+    {
+        $order = wc_get_order($order_id);
+        try {
+            $this->create_charge($order);
+        } catch (Exception $e) {
+            wc_add_notice(__('We could not create your CoDi QR:', 'codi-checkout') . ' ' . $e->getMessage(), 'error');
+            return ['result' => 'failure'];
+        }
+        $order->update_status('pending', __('CoDi QR created, waiting for payment.', 'codi-checkout'));
+
+        if (WC()->cart) {
+            WC()->cart->empty_cart();
+        }
+
+        return ['result' => 'success', 'redirect' => $this->get_return_url($order)];
+    }
+
+    /** Create a backend charge (one Pey QR) for the order's total and store it on the order. */
+    private function create_charge($order)
+    {
+        $charge = $this->api('POST', '/charges', $this->store_options() + [
+            'orderId' => (string) $order->get_id(),
+            'amount' => (float) $order->get_total(),
+            /* translators: %s: order number (sent to the bank, max 40 chars) */
+            'concept' => sprintf(__('Order %s', 'codi-checkout'), $order->get_order_number()),
+        ]);
+        $order->update_meta_data('_codi_charge_id', $charge['chargeId']);
+        $order->update_meta_data('_codi_qr_image', $charge['qrImage'] ?? '');
+        $order->update_meta_data('_codi_expires_at', $charge['expiresAt']);
+        $order->delete_meta_data('_codi_parts');
+        $order->save();
+        return $charge;
+    }
+
+    /** Issue a fresh QR for an unpaid order whose codes expired. Refuses if any money arrived. */
+    public function renew_charge($order)
+    {
+        if ($order->is_paid() || $order->get_payment_method() !== $this->id) {
+            throw new Exception(__('This order no longer needs payment.', 'codi-checkout'));
+        }
+        if ((int) $order->get_meta('_codi_expires_at') > time()) {
+            throw new Exception(__('Your code is still valid.', 'codi-checkout'));
+        }
+        $current = $this->api('GET', '/charges/' . rawurlencode($order->get_meta('_codi_charge_id')));
+        if ($current['status'] !== 'PENDING' || (float) $current['paidTotal'] > 0) {
+            throw new Exception(__('This order already received payments; please contact the store.', 'codi-checkout'));
+        }
+        $this->create_charge($order);
+        $order->add_order_note(__('The customer generated a new CoDi QR (the previous one expired).', 'codi-checkout'));
+        return true;
+    }
+
+    /** Split the order's charge into N parts (QR each, or a CoDi push to a phone). */
+    public function split_order($order, $parts, $phones)
+    {
+        if ($order->is_paid() || $order->get_meta('_codi_parts')) {
+            throw new Exception(__('This order can no longer be split.', 'codi-checkout'));
+        }
+        $charge_id = $order->get_meta('_codi_charge_id');
+        $res = $this->api('POST', '/charges/' . rawurlencode($charge_id) . '/split', $this->store_options() + [
+            'parts' => (int) $parts,
+            'phones' => array_values($phones),
+        ]);
+        $order->update_meta_data('_codi_parts', $res['parts']);
+        $order->update_meta_data('_codi_expires_at', time() + $this->store_options()['expiresIn']);
+        /* translators: %d: number of people */
+        $order->add_order_note(sprintf(__('The customer split the payment into %d parts.', 'codi-checkout'), count($res['parts'])));
+        $order->save();
+        return $res['parts'];
+    }
+
+    /** Raw charge from the backend (admin order screen). */
+    public function fetch_charge($order)
+    {
+        $charge_id = $order->get_meta('_codi_charge_id');
+        return $charge_id ? $this->api('GET', '/charges/' . rawurlencode($charge_id)) : null;
+    }
+
+    /** Ask the backend for the charge status and complete the order when paid. */
+    public function sync_order($order)
+    {
+        if ($order->is_paid()) {
+            return ['status' => 'PAID'];
+        }
+        $charge_id = $order->get_meta('_codi_charge_id');
+        if (!$charge_id) {
+            return ['status' => 'UNKNOWN'];
+        }
+        try {
+            $charge = $this->api('GET', '/charges/' . rawurlencode($charge_id));
+        } catch (Exception $e) {
+            return ['status' => 'ERROR', 'message' => $e->getMessage()];
+        }
+        if ($charge['status'] === 'PAID') {
+            // The browser poll and the cron sweep can race: re-read and complete only once.
+            $fresh = wc_get_order($order->get_id());
+            if (!$fresh->is_paid()) {
+                $tx = end($charge['transactions']);
+                $fresh->payment_complete($tx['transactionId'] ?? '');
+                /* translators: %s: amount in MXN */
+                $fresh->add_order_note(sprintf(__('CoDi payment received: $%s MXN.', 'codi-checkout'), number_format((float) $charge['paidTotal'], 2)));
+            }
+        }
+        return [
+            'status' => $charge['status'],
+            'paidTotal' => $charge['paidTotal'],
+            'amount' => $charge['amount'],
+            'parts' => array_map(fn($p) => ['part' => $p['part'], 'paid' => !empty($p['paid'])], $charge['parts'] ?? []),
+        ];
+    }
+
+    public function thankyou_page($order_id)
+    {
+        $this->render_qr(wc_get_order($order_id));
+    }
+
+    public function view_order_page($order_id)
+    {
+        $order = wc_get_order($order_id);
+        if ($order && $order->get_payment_method() === $this->id) {
+            $this->render_qr($order);
+        }
+    }
+
+    private function render_qr($order)
+    {
+        if (!$order || $order->is_paid()) {
+            return;
+        }
+        $img = $order->get_meta('_codi_qr_image');
+        $parts = $order->get_meta('_codi_parts');
+        $total = (float) $order->get_total();
+        wp_enqueue_style('codi-checkout', CODI_CHECKOUT_URL . 'assets/codi.css', [], CODI_CHECKOUT_VERSION);
+        wp_enqueue_script('codi-checkout', CODI_CHECKOUT_URL . 'assets/codi.js', ['wp-i18n'], CODI_CHECKOUT_VERSION, true);
+        wp_set_script_translations('codi-checkout', 'codi-checkout', plugin_dir_path(__DIR__) . 'languages');
+        wp_localize_script('codi-checkout', 'CODI', [
+            'ajaxUrl' => admin_url('admin-ajax.php'),
+            'orderId' => $order->get_id(),
+            'key' => $order->get_order_key(),
+            'total' => $total,
+            'expiresAt' => (int) $order->get_meta('_codi_expires_at'),
+        ]);
+        ?>
+        <section class="codi-box" id="codi-box">
+            <h2><?php esc_html_e('Pay with CoDi', 'codi-checkout'); ?></h2>
+            <p class="codi-amount">$<?php echo esc_html(number_format($total, 2)); ?> MXN</p>
+
+            <?php if ($parts) : ?>
+                <div class="codi-progress" aria-hidden="true"><span id="codi-bar"></span></div>
+                <p class="codi-status" id="codi-status" aria-live="polite"><?php esc_html_e('Waiting for payments…', 'codi-checkout'); ?></p>
+                <div class="codi-parts">
+                    <?php foreach ($parts as $p) : ?>
+                        <div class="codi-part<?php echo !empty($p['paid']) ? ' is-paid' : ''; ?>" data-part="<?php echo esc_attr($p['part']); ?>">
+                            <p class="codi-part-title"><?php /* translators: %d: person number */ echo esc_html(sprintf(__('Person %d', 'codi-checkout'), $p['part'])); ?></p>
+                            <p class="codi-part-amount">$<?php echo esc_html(number_format((float) $p['amount'], 2)); ?></p>
+                            <?php if ($p['kind'] === 'qr' && !empty($p['qrImage'])) : ?>
+                                <img class="codi-qr codi-qr-sm" alt="<?php /* translators: %d: person number */ echo esc_attr(sprintf(__('QR for person %d', 'codi-checkout'), $p['part'])); ?>"
+                                     src="data:image/png;base64,<?php echo esc_attr($p['qrImage']); ?>">
+                            <?php else : ?>
+                                <p class="codi-push">📲 <?php /* translators: %s: last 4 digits of the phone */ echo wp_kses(sprintf(__('Payment request sent to the phone ending in <strong>%s</strong>. Accept it in your banking app.', 'codi-checkout'), esc_html($p['phoneLast4'] ?? '')), ['strong' => []]); ?></p>
+                            <?php endif; ?>
+                            <p class="codi-part-state"><?php echo !empty($p['paid']) ? esc_html__('✓ Paid', 'codi-checkout') : esc_html__('Pending', 'codi-checkout'); ?></p>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php else : ?>
+                <?php if ($img) : ?>
+                    <img class="codi-qr" alt="<?php esc_attr_e('CoDi QR code', 'codi-checkout'); ?>" src="data:image/png;base64,<?php echo esc_attr($img); ?>">
+                <?php endif; ?>
+                <ol class="codi-steps">
+                    <li><?php echo wp_kses(__('Open your banking app and look for <strong>CoDi</strong> or <strong>Pay with QR</strong>.', 'codi-checkout'), ['strong' => []]); ?></li>
+                    <li><?php esc_html_e('Scan this code and confirm the payment.', 'codi-checkout'); ?></li>
+                    <li><?php esc_html_e('This page updates itself as soon as your payment arrives.', 'codi-checkout'); ?></li>
+                </ol>
+                <p class="codi-status" id="codi-status" aria-live="polite"><?php esc_html_e('Waiting for your payment…', 'codi-checkout'); ?></p>
+
+                <details class="codi-split" id="codi-split">
+                    <summary><?php esc_html_e('Paying as a group? Split the bill', 'codi-checkout'); ?></summary>
+                    <form id="codi-split-form">
+                        <label><?php esc_html_e('How many people?', 'codi-checkout'); ?>
+                            <select name="parts" id="codi-split-n">
+                                <?php for ($i = 2; $i <= $this->store_options()['maxParts']; $i++) : ?>
+                                    <option value="<?php echo $i; ?>"><?php echo $i; ?></option>
+                                <?php endfor; ?>
+                            </select>
+                        </label>
+                        <p class="codi-split-each"><?php esc_html_e('Each person pays', 'codi-checkout'); ?> <strong id="codi-split-each"></strong></p>
+                        <p class="codi-hint"><?php esc_html_e('Optional: enter each person’s mobile number and the request goes straight to their banking app. Leave it empty to get a QR for that person.', 'codi-checkout'); ?></p>
+                        <div id="codi-split-phones"></div>
+                        <button type="submit" class="button"><?php esc_html_e('Split the payment', 'codi-checkout'); ?></button>
+                        <p class="codi-error" id="codi-split-error" role="alert"></p>
+                    </form>
+                </details>
+            <?php endif; ?>
+            <p class="codi-timer" id="codi-timer"></p>
+        </section>
+        <?php
+    }
+}

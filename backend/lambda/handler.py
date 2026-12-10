@@ -1,0 +1,335 @@
+"""CoDi Checkout backend: a single Lambda behind API Gateway.
+
+Routes:
+  GET  /health                (store)    connection check for the plugin's "Test connection"
+  POST /charges               (store)    create a charge -> CoDi QR
+  GET  /charges/{id}          (store)    read charge status
+  POST /charges/{id}/split    (store)    split into N parts: a QR each, or a push to a phone
+  POST /webhooks/{provider}   (provider) payment notifications, signature-verified
+
+Everything provider-specific (Pey today) lives in providers/. Configuration, all in
+SSM Parameter Store under /codi-checkout/, re-read every 5 minutes (no redeploy needed):
+  store-key                      SecureString  shared secret with the WordPress plugin
+  provider                       String        optional, default "pey"
+  <provider>-api-key, ...        SecureString  the provider's own secrets (see providers/<name>.py)
+Per-store options (QR lifetime, destination account, max people when splitting) come
+from the plugin settings with every request.
+"""
+
+import base64
+import hmac
+import json
+import os
+import time
+import uuid
+from decimal import Decimal
+
+import boto3
+
+import providers
+from providers import ProviderError
+
+TABLE = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+SSM = boto3.client("ssm")
+PARAM_PREFIX = os.environ.get("PARAM_PREFIX", "/codi-checkout")
+
+DEFAULT_EXPIRATION = 900  # 15 min
+MAX_EXPIRATION = 3600
+MAX_PARTS = 10
+
+_params = {}
+PARAM_TTL = 300  # seconds: config changes in SSM apply within 5 minutes, no redeploy
+
+
+def secret(name, default=None):
+    cached = _params.get(name)
+    if cached and time.time() - cached[1] < PARAM_TTL:
+        return cached[0]
+    try:
+        value = SSM.get_parameter(
+            Name=f"{PARAM_PREFIX}/{name}", WithDecryption=True)["Parameter"]["Value"].strip()
+    except SSM.exceptions.ParameterNotFound:
+        if default is None:
+            raise
+        value = default
+    _params[name] = (value, time.time())
+    return value
+
+
+def provider():
+    return providers.get(secret("provider", default="pey"), secret)
+
+
+def resp(status, body):
+    return {
+        "statusCode": status,
+        "headers": {"Content-Type": "application/json"},
+        "body": json.dumps(body, default=lambda d: float(d) if isinstance(d, Decimal) else str(d)),
+    }
+
+
+def header(event, name):
+    for k, v in (event.get("headers") or {}).items():
+        if k.lower() == name.lower():
+            return v
+    return None
+
+
+def raw_body(event):
+    body = event.get("body") or ""
+    if event.get("isBase64Encoded"):
+        body = base64.b64decode(body).decode()
+    return body
+
+
+def store_authorized(event):
+    given = header(event, "x-store-key") or ""
+    return hmac.compare_digest(given, secret("store-key"))
+
+
+def store_options(data):
+    """Per-store settings sent by the plugin, clamped to safe ranges."""
+    try:
+        expires_in = int(data.get("expiresIn") or DEFAULT_EXPIRATION)
+    except (TypeError, ValueError):
+        expires_in = DEFAULT_EXPIRATION
+    try:
+        max_parts = int(data.get("maxParts") or MAX_PARTS)
+    except (TypeError, ValueError):
+        max_parts = MAX_PARTS
+    return {
+        "expires_in": min(max(expires_in, 360), MAX_EXPIRATION),
+        "account": (str(data.get("account") or "").strip() or None),
+        "max_parts": min(max(max_parts, 2), MAX_PARTS),
+    }
+
+
+def link_ref(prov, ref, charge_id, part=None):
+    item = {"pk": f"ref#{prov}#{ref}", "chargeId": charge_id}
+    if part is not None:
+        item["part"] = part
+    TABLE.put_item(Item=item)
+
+
+# ---------------------------------------------------------------- routes
+
+def health(event):
+    if not store_authorized(event):
+        return resp(401, {"error": "unauthorized"})
+    try:
+        p = provider()
+    except ProviderError as e:
+        return resp(200, {"ok": False, "error": str(e)})
+    configured = p.is_configured()
+    return resp(200, {"ok": configured, "provider": p.name, "providerConfigured": configured})
+
+
+def create_charge(event):
+    if not store_authorized(event):
+        return resp(401, {"error": "unauthorized"})
+    try:
+        data = json.loads(raw_body(event) or "{}")
+        amount = Decimal(str(data["amount"])).quantize(Decimal("0.01"))
+        order_id = str(data["orderId"])
+    except (KeyError, ValueError, ArithmeticError):
+        return resp(400, {"error": "amount and orderId are required"})
+    if amount <= 0:
+        return resp(400, {"error": "amount must be > 0"})
+
+    opts = store_options(data)
+    p = provider()
+    charge_id = uuid.uuid4().hex
+    concept = (data.get("concept") or f"Pedido {order_id}")[:40]
+    qr = p.create_qr(amount, concept, opts["expires_in"],
+                     {"chargeId": charge_id, "orderId": order_id}, opts["account"])
+
+    now = int(time.time())
+    item = {
+        "pk": f"charge#{charge_id}",
+        "chargeId": charge_id,
+        "orderId": order_id,
+        "provider": p.name,
+        "amount": amount,
+        "paidTotal": Decimal("0"),
+        "status": "PENDING",
+        "qrRef": qr["ref"],
+        "qrString": qr.get("qrString", ""),
+        "account": opts["account"] or "",
+        "expiresIn": opts["expires_in"],
+        "createdAt": now,
+        "expiresAt": now + opts["expires_in"],
+        "transactions": [],
+    }
+    TABLE.put_item(Item=item)
+    link_ref(p.name, qr["ref"], charge_id)
+
+    return resp(201, {
+        "chargeId": charge_id,
+        "status": "PENDING",
+        "amount": amount,
+        "qrString": item["qrString"],
+        "qrImage": qr.get("qrImage"),
+        "expiresAt": item["expiresAt"],
+    })
+
+
+def get_charge(event, charge_id):
+    if not store_authorized(event):
+        return resp(401, {"error": "unauthorized"})
+    item = TABLE.get_item(Key={"pk": f"charge#{charge_id}"}).get("Item")
+    if not item:
+        return resp(404, {"error": "not found"})
+    body = {k: item[k] for k in (
+        "chargeId", "orderId", "amount", "paidTotal", "status", "transactions", "expiresAt"
+    )}
+    body["parts"] = item.get("parts", [])
+    return resp(200, body)
+
+
+def split_amounts(total, n):
+    """Split total into n parts in cents; the last part absorbs the rounding."""
+    cents = int(total * 100)
+    base = cents // n
+    parts = [base] * n
+    parts[-1] += cents - base * n
+    return [Decimal(c) / 100 for c in parts]
+
+
+def split_charge(event, charge_id):
+    if not store_authorized(event):
+        return resp(401, {"error": "unauthorized"})
+    item = TABLE.get_item(Key={"pk": f"charge#{charge_id}"}).get("Item")
+    if not item:
+        return resp(404, {"error": "not found"})
+    if item["status"] != "PENDING" or item["paidTotal"] > 0 or item.get("parts"):
+        return resp(409, {"error": "this charge can no longer be split"})
+
+    data = json.loads(raw_body(event) or "{}")
+    opts = store_options(data)
+    try:
+        n = int(data.get("parts", 0))
+    except (TypeError, ValueError):
+        n = 0
+    if not 2 <= n <= opts["max_parts"]:
+        return resp(400, {"error": f"parts must be between 2 and {opts['max_parts']}"})
+    phones = [str(p or "").strip() for p in (data.get("phones") or [])][:n]
+    phones += [""] * (n - len(phones))
+    if any(p and not (p.isdigit() and len(p) == 10) for p in phones):
+        return resp(400, {"error": "phone numbers must have 10 digits"})
+
+    amounts = split_amounts(item["amount"], n)
+    if min(amounts) <= 0:
+        return resp(400, {"error": "amount too small to split"})
+
+    p = provider()
+    expires_in = int(item.get("expiresIn") or opts["expires_in"])
+    account = item.get("account") or opts["account"]
+    parts = []
+    for i, (amount, phone) in enumerate(zip(amounts, phones), start=1):
+        concept = f"Pedido {item['orderId']} parte {i}/{n}"[:40]
+        meta = {"chargeId": charge_id, "part": i}
+        part = {"part": i, "amount": amount, "paid": False}
+        if phone:
+            push = p.create_push(amount, phone, concept, expires_in, meta, account)
+            part.update(kind="push", phoneLast4=phone[-4:], pushRef=push["ref"])
+            link_ref(p.name, push["ref"], charge_id, i)
+        else:
+            qr = p.create_qr(amount, concept, expires_in, meta, account)
+            part.update(kind="qr", qrRef=qr["ref"], qrImage=qr.get("qrImage") or "")
+            link_ref(p.name, qr["ref"], charge_id, i)
+        parts.append(part)
+
+    TABLE.update_item(
+        Key={"pk": f"charge#{charge_id}"},
+        UpdateExpression="SET parts = :p, expiresAt = :e",
+        ExpressionAttributeValues={":p": parts, ":e": int(time.time()) + expires_in},
+    )
+    return resp(201, {"chargeId": charge_id, "parts": parts})
+
+
+def provider_webhook(event, name):
+    p = provider()
+    if name != p.name:
+        return resp(404, {"error": f"provider '{name}' is not active"})
+    body = raw_body(event)
+    if not p.verify_webhook(event.get("headers") or {}, body):
+        print(json.dumps({"webhook": "bad_signature", "provider": name,
+                          "headers": sorted(k.lower() for k in (event.get("headers") or {}))}))
+        return resp(401, {"error": "bad signature"})
+
+    payload = json.loads(body)
+    print(json.dumps({"webhook": "received", "provider": name, "type": payload.get("type"),
+                      "keys": sorted(payload)}))
+    payment = p.parse_webhook(payload)
+    if payment is None:
+        return resp(200, {"ignored": payload.get("type")})
+
+    charge_id = payment.metadata.get("chargeId")
+    part = payment.metadata.get("part")
+    for ref in payment.refs:
+        link = TABLE.get_item(Key={"pk": f"ref#{name}#{ref}"}).get("Item")
+        if link:
+            charge_id = charge_id or link["chargeId"]
+            part = part or link.get("part")
+            break
+    if not charge_id:
+        print(json.dumps({"webhook": "unknown_charge", "refs": payment.refs}))
+        return resp(200, {"ignored": "unknown charge"})
+
+    # Idempotency: each transaction is applied once, even if the provider redelivers.
+    try:
+        TABLE.put_item(
+            Item={"pk": f"tx#{name}#{payment.transaction_id}", "chargeId": charge_id,
+                  "amount": payment.amount},
+            ConditionExpression="attribute_not_exists(pk)",
+        )
+    except TABLE.meta.client.exceptions.ConditionalCheckFailedException:
+        return resp(200, {"duplicate": payment.transaction_id})
+
+    updated = TABLE.update_item(
+        Key={"pk": f"charge#{charge_id}"},
+        UpdateExpression="SET paidTotal = paidTotal + :a, transactions = list_append(transactions, :t)",
+        ExpressionAttributeValues={
+            ":a": payment.amount,
+            ":t": [{"transactionId": payment.transaction_id, "amount": payment.amount,
+                    "datePaid": payment.date_paid}],
+        },
+        ReturnValues="ALL_NEW",
+    )["Attributes"]
+
+    status = "PAID" if updated["paidTotal"] >= updated["amount"] else "PARTIAL"
+    expr, values = "SET #s = :s", {":s": status}
+    parts = updated.get("parts") or []
+    idx = next((i for i, p_ in enumerate(parts) if str(p_["part"]) == str(part)), None)
+    if idx is not None:
+        expr += f", parts[{idx}].paid = :t"
+        values[":t"] = True
+    TABLE.update_item(
+        Key={"pk": f"charge#{charge_id}"},
+        UpdateExpression=expr,
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues=values,
+    )
+    print(json.dumps({"webhook": "applied", "chargeId": charge_id, "status": status,
+                      "amount": str(payment.amount)}))
+    return resp(200, {"chargeId": charge_id, "status": status})
+
+
+def handler(event, _context):
+    method = event.get("requestContext", {}).get("http", {}).get("method") or event.get("httpMethod")
+    path = event.get("rawPath") or event.get("path") or ""
+    try:
+        if method == "GET" and path == "/health":
+            return health(event)
+        if method == "POST" and path == "/charges":
+            return create_charge(event)
+        if method == "POST" and path.startswith("/charges/") and path.endswith("/split"):
+            return split_charge(event, path.split("/")[2])
+        if method == "GET" and path.startswith("/charges/"):
+            return get_charge(event, path.rsplit("/", 1)[1])
+        if method == "POST" and path.startswith("/webhooks/"):
+            return provider_webhook(event, path.rsplit("/", 1)[1])
+        return resp(404, {"error": "route not found"})
+    except ProviderError as e:
+        print(f"provider error: {e}")
+        return resp(502, {"error": str(e)})

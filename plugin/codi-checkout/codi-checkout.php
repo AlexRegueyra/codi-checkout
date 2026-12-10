@@ -1,0 +1,264 @@
+<?php
+/**
+ * Plugin Name: CoDi Checkout for WooCommerce
+ * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
+ * Version: 0.3.0
+ * Requires at least: 6.4
+ * Requires PHP: 8.0
+ * License: MIT
+ * Domain Path: /languages
+ * Requires Plugins: woocommerce
+ * Text Domain: codi-checkout
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
+define('CODI_CHECKOUT_VERSION', '0.3.0');
+
+add_action('init', function () {
+    load_plugin_textdomain('codi-checkout', false, dirname(plugin_basename(__FILE__)) . '/languages');
+});
+
+add_action('plugins_loaded', function () {
+    if (!class_exists('WC_Payment_Gateway')) {
+        return;
+    }
+    require_once __DIR__ . '/includes/class-wc-gateway-codi.php';
+
+    add_filter('woocommerce_payment_gateways', function ($gateways) {
+        $gateways[] = 'WC_Gateway_CoDi';
+        return $gateways;
+    });
+});
+
+// Block-based checkout (the WooCommerce default since 8.3).
+add_action('woocommerce_blocks_loaded', function () {
+    if (!class_exists('Automattic\\WooCommerce\\Blocks\\Payments\\Integrations\\AbstractPaymentMethodType')) {
+        return;
+    }
+    require_once __DIR__ . '/includes/class-codi-blocks.php';
+    add_action('woocommerce_blocks_payment_method_type_registration', function ($registry) {
+        $registry->register(new CoDi_Blocks_Integration());
+    });
+});
+
+// Declare compatibility with block checkout and HPOS order storage.
+add_action('before_woocommerce_init', function () {
+    if (class_exists('Automattic\\WooCommerce\\Utilities\\FeaturesUtil')) {
+        \Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility('cart_checkout_blocks', __FILE__, true);
+        \Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility('custom_order_tables', __FILE__, true);
+    }
+});
+
+// Status polling from the thank-you page (works for guests too).
+add_action('wp_ajax_codi_status', 'codi_checkout_ajax_status');
+add_action('wp_ajax_nopriv_codi_status', 'codi_checkout_ajax_status');
+
+function codi_checkout_ajax_status()
+{
+    $order_id = absint($_GET['order_id'] ?? 0);
+    $key = sanitize_text_field(wp_unslash($_GET['key'] ?? ''));
+    $order = wc_get_order($order_id);
+    if (!$order || !hash_equals($order->get_order_key(), $key)) {
+        wp_send_json_error(['message' => __('Invalid order.', 'codi-checkout')], 403);
+    }
+    $gateways = WC()->payment_gateways()->payment_gateways();
+    $gateway = $gateways['codi'] ?? null;
+    if (!$gateway) {
+        wp_send_json_error(['message' => __('Payment method unavailable.', 'codi-checkout')], 500);
+    }
+    wp_send_json_success($gateway->sync_order($order));
+}
+
+// "Pagar entre varios": split the pending order into N parts.
+add_action('wp_ajax_codi_split', 'codi_checkout_ajax_split');
+add_action('wp_ajax_nopriv_codi_split', 'codi_checkout_ajax_split');
+
+function codi_checkout_ajax_split()
+{
+    $order_id = absint($_POST['order_id'] ?? 0);
+    $key = sanitize_text_field(wp_unslash($_POST['key'] ?? ''));
+    $order = wc_get_order($order_id);
+    if (!$order || !hash_equals($order->get_order_key(), $key)) {
+        wp_send_json_error(['message' => __('Invalid order.', 'codi-checkout')], 403);
+    }
+    $parts = absint($_POST['parts'] ?? 0);
+    $phones = array_map(
+        fn($p) => preg_replace('/\D/', '', sanitize_text_field(wp_unslash($p))),
+        (array) ($_POST['phones'] ?? [])
+    );
+    $gateway = WC()->payment_gateways()->payment_gateways()['codi'] ?? null;
+    try {
+        $gateway->split_order($order, $parts, $phones);
+    } catch (Exception $e) {
+        wp_send_json_error(['message' => $e->getMessage()], 400);
+    }
+    wp_send_json_success();
+}
+
+// Renew an expired QR on the same order.
+add_action('wp_ajax_codi_renew', 'codi_checkout_ajax_renew');
+add_action('wp_ajax_nopriv_codi_renew', 'codi_checkout_ajax_renew');
+
+function codi_checkout_ajax_renew()
+{
+    $order_id = absint($_POST['order_id'] ?? 0);
+    $key = sanitize_text_field(wp_unslash($_POST['key'] ?? ''));
+    $order = wc_get_order($order_id);
+    if (!$order || !hash_equals($order->get_order_key(), $key)) {
+        wp_send_json_error(['message' => __('Invalid order.', 'codi-checkout')], 403);
+    }
+    $gateway = WC()->payment_gateways()->payment_gateways()['codi'] ?? null;
+    try {
+        $gateway->renew_charge($order);
+    } catch (Exception $e) {
+        wp_send_json_error(['message' => $e->getMessage()], 400);
+    }
+    wp_send_json_success();
+}
+
+// Background sweep: confirms paid orders even if the customer closed the page.
+add_filter('cron_schedules', function ($schedules) {
+    $schedules['codi_every_2_min'] = ['interval' => 120, 'display' => 'Every 2 minutes (CoDi)'];
+    return $schedules;
+});
+
+add_action('init', function () {
+    if (!wp_next_scheduled('codi_checkout_sweep')) {
+        wp_schedule_event(time() + 60, 'codi_every_2_min', 'codi_checkout_sweep');
+    }
+});
+
+register_deactivation_hook(__FILE__, function () {
+    wp_clear_scheduled_hook('codi_checkout_sweep');
+});
+
+add_action('codi_checkout_sweep', 'codi_checkout_sweep');
+
+function codi_checkout_sweep()
+{
+    if (!function_exists('wc_get_orders')) {
+        return;
+    }
+    $gateway = WC()->payment_gateways()->payment_gateways()['codi'] ?? null;
+    if (!$gateway) {
+        return;
+    }
+    $orders = wc_get_orders([
+        'status' => ['pending', 'on-hold'],
+        'payment_method' => 'codi',
+        'date_created' => '>' . (time() - DAY_IN_SECONDS),
+        'limit' => 25,
+    ]);
+    foreach ($orders as $order) {
+        $gateway->sync_order($order);
+    }
+}
+
+// ---------------------------------------------------------------- admin
+
+function codi_checkout_gateway()
+{
+    if (!function_exists('WC') || !WC()->payment_gateways()) {
+        return null;
+    }
+    return WC()->payment_gateways()->payment_gateways()['codi'] ?? null;
+}
+
+function codi_checkout_settings_url()
+{
+    return admin_url('admin.php?page=wc-settings&tab=checkout&section=codi');
+}
+
+// "Settings" link in the plugins list.
+add_filter('plugin_action_links_' . plugin_basename(__FILE__), function ($links) {
+    array_unshift($links, '<a href="' . esc_url(codi_checkout_settings_url()) . '">' . esc_html__('Settings', 'codi-checkout') . '</a>');
+    return $links;
+});
+
+// Nudge until the gateway is configured.
+add_action('admin_notices', function () {
+    if (!current_user_can('manage_woocommerce') || !($gw = codi_checkout_gateway())) {
+        return;
+    }
+    if (($_GET['section'] ?? '') === 'codi') {
+        return;
+    }
+    $missing = !$gw->get_option('backend_url') || !$gw->get_option('store_key');
+    $currency = function_exists('get_woocommerce_currency') && get_woocommerce_currency() !== 'MXN';
+    if (!$missing && !$currency) {
+        return;
+    }
+    echo '<div class="notice notice-warning"><p><strong>CoDi Checkout:</strong> ';
+    if ($missing) {
+        printf(
+            /* translators: %s: settings link */
+            esc_html__('Almost ready. Add your backend URL and store key in %s to start accepting CoDi.', 'codi-checkout'),
+            '<a href="' . esc_url(codi_checkout_settings_url()) . '">' . esc_html__('the settings', 'codi-checkout') . '</a>'
+        );
+    } else {
+        esc_html_e('CoDi only works with the store currency set to Mexican peso (MXN).', 'codi-checkout');
+    }
+    echo '</p></div>';
+});
+
+add_action('wp_ajax_codi_test_connection', function () {
+    check_ajax_referer('codi_test');
+    if (!current_user_can('manage_woocommerce')) {
+        wp_send_json_error(['message' => __('Not allowed.', 'codi-checkout')], 403);
+    }
+    $gw = codi_checkout_gateway();
+    [$ok, $message] = $gw ? $gw->test_connection() : [false, __('Payment method unavailable.', 'codi-checkout')];
+    $ok ? wp_send_json_success(['message' => $message]) : wp_send_json_error(['message' => $message]);
+});
+
+// CoDi status box on the order edit screen (classic and HPOS).
+add_action('add_meta_boxes', function () {
+    $screen = class_exists('\Automattic\WooCommerce\Internal\DataStores\Orders\CustomOrdersTableController')
+        && wc_get_container()->get(\Automattic\WooCommerce\Internal\DataStores\Orders\CustomOrdersTableController::class)->custom_orders_table_usage_is_enabled()
+        ? wc_get_page_screen_id('shop-order') : 'shop_order';
+    add_meta_box('codi-checkout-status', 'CoDi', 'codi_checkout_order_box', $screen, 'side', 'high');
+});
+
+function codi_checkout_order_box($post_or_order)
+{
+    $order = $post_or_order instanceof WC_Order ? $post_or_order : wc_get_order($post_or_order->ID);
+    if (!$order || $order->get_payment_method() !== 'codi') {
+        echo '<p>' . esc_html__('This order was not paid with CoDi.', 'codi-checkout') . '</p>';
+        return;
+    }
+    try {
+        $c = codi_checkout_gateway()->fetch_charge($order);
+    } catch (Exception $e) {
+        echo '<p>' . esc_html($e->getMessage()) . '</p>';
+        return;
+    }
+    if (!$c) {
+        echo '<p>' . esc_html__('No CoDi charge yet.', 'codi-checkout') . '</p>';
+        return;
+    }
+    $labels = [
+        'PENDING' => __('Waiting for payment', 'codi-checkout'),
+        'PARTIAL' => __('Partially paid', 'codi-checkout'),
+        'PAID' => __('Paid', 'codi-checkout'),
+    ];
+    echo '<p><strong>' . esc_html($labels[$c['status']] ?? $c['status']) . '</strong><br>';
+    printf(esc_html__('%1$s of %2$s MXN received', 'codi-checkout'), '$' . esc_html(number_format((float) $c['paidTotal'], 2)), '$' . esc_html(number_format((float) $c['amount'], 2)));
+    echo '</p>';
+    if (!empty($c['parts'])) {
+        echo '<ul>';
+        foreach ($c['parts'] as $p) {
+            printf('<li>%s — $%s %s</li>',
+                esc_html(sprintf(__('Person %d', 'codi-checkout'), $p['part'])),
+                esc_html(number_format((float) $p['amount'], 2)),
+                !empty($p['paid']) ? '✓' : '…');
+        }
+        echo '</ul>';
+    }
+    foreach ($c['transactions'] as $t) {
+        echo '<p style="font-size:11px;color:#646970">tx ' . esc_html($t['transactionId']) . '</p>';
+    }
+}
