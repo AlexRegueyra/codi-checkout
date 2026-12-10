@@ -55,4 +55,5 @@ wp option update blogdescription "Demo pública · Paga con CoDi desde tu banco,
 
 aws ssm put-parameter --region "$AWS_REGION" --overwrite --type SecureString --name /codi-checkout/demo-credentials \
   --value "{\"url\":\"https://$SITE_HOST\",\"admin\":\"$ADMIN_PASS\",\"jurado\":\"$JURY_PASS\"}" >/dev/null
+SITE_HOST="$SITE_HOST" ./deploy/demo/install-watchdog.sh
 echo "DEMO LISTA: https://$SITE_HOST"

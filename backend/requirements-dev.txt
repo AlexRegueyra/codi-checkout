@@ -1,0 +1,4 @@
+# Backend tests (the Lambda itself only uses the standard library and boto3, which the runtime provides).
+boto3==1.44.22
+moto==5.2.7
+pytest==9.2.0

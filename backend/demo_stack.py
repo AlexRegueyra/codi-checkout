@@ -4,12 +4,17 @@
     cdk destroy CodiCheckoutDemo    # removes it after judging
 """
 
-from aws_cdk import CfnOutput, Fn, Stack
+from aws_cdk import CfnOutput, Duration, Fn, Stack
+from aws_cdk import aws_cloudwatch as cw
+from aws_cdk import aws_cloudwatch_actions as cw_actions
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk import aws_iam as iam
 from constructs import Construct
 
 REPO_URL = "https://github.com/AlexRegueyra/codi-checkout.git"
+# Pinned on purpose: with "latest", a new Amazon Linux release would make the next deploy replace the
+# instance and wipe the store. Update it only when rebuilding the demo on purpose.
+DEMO_AMI = {"us-east-2": "ami-0596503922ff21103"}
 
 
 class CodiCheckoutDemoStack(Stack):
@@ -45,13 +50,31 @@ class CodiCheckoutDemoStack(Stack):
         instance = ec2.Instance(
             self, "Store", vpc=vpc, security_group=sg, role=role,
             instance_type=ec2.InstanceType("t3.small"),
-            machine_image=ec2.MachineImage.latest_amazon_linux2023(),
+            machine_image=ec2.MachineImage.generic_linux(DEMO_AMI),
             block_devices=[ec2.BlockDevice(device_name="/dev/xvda",
                                            volume=ec2.BlockDeviceVolume.ebs(20, volume_type=ec2.EbsDeviceVolumeType.GP3))],
             user_data=user_data,
             require_imdsv2=True,
         )
         ec2.CfnEIPAssociation(self, "IpAssoc", allocation_id=eip.attr_allocation_id, instance_id=instance.instance_id)
+
+        # Self-healing: if AWS hardware fails, move the instance to healthy hardware (same IP, same
+        # disk); if the operating system stops responding, reboot it. Docker brings the store back up.
+        def status_alarm(name: str, metric: str, action: cw.IAlarmAction) -> None:
+            alarm = cw.Alarm(
+                self, name,
+                metric=cw.Metric(namespace="AWS/EC2", metric_name=metric,
+                                 dimensions_map={"InstanceId": instance.instance_id},
+                                 statistic="Maximum", period=Duration.minutes(1)),
+                threshold=1, evaluation_periods=3,
+                comparison_operator=cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+                treat_missing_data=cw.TreatMissingData.NOT_BREACHING)
+            alarm.add_alarm_action(action)
+
+        status_alarm("RecoverOnHardwareFailure", "StatusCheckFailed_System",
+                     cw_actions.Ec2Action(cw_actions.Ec2InstanceAction.RECOVER))
+        status_alarm("RebootWhenUnresponsive", "StatusCheckFailed_Instance",
+                     cw_actions.Ec2Action(cw_actions.Ec2InstanceAction.REBOOT))
 
         CfnOutput(self, "DemoUrl", value=Fn.join("", ["https://", site_host]))
         CfnOutput(self, "InstanceId", value=instance.instance_id)
