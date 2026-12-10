@@ -139,11 +139,14 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         try {
             $h = $this->api('GET', '/health');
         } catch (Exception $e) {
-            return [false, sprintf(__('✗ Could not connect: %s', 'codi-checkout'), $e->getMessage())];
+            /* translators: %s: error message from the backend or the HTTP client. */
+            return [false, sprintf(__('✗ Could not connect: %s', 'codi-checkout'), codi_checkout_error_text($e))];
         }
         if (empty($h['ok'])) {
+            /* translators: %s: payment provider error or provider name. */
             return [false, sprintf(__('✗ Backend reached, but the payment provider is not configured (%s).', 'codi-checkout'), $h['error'] ?? ($h['provider'] ?? '?'))];
         }
+        /* translators: %s: payment provider name, e.g. "pey". */
         return [true, sprintf(__('✓ Connected. Payment provider: %s', 'codi-checkout'), $h['provider'])];
     }
 
@@ -162,12 +165,12 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         }
         $res = wp_remote_request(untrailingslashit($this->get_option('backend_url')) . $path, $args);
         if (is_wp_error($res)) {
-            throw new Exception($res->get_error_message());
+            throw new Exception(esc_html($res->get_error_message()));
         }
         $code = wp_remote_retrieve_response_code($res);
         $data = json_decode(wp_remote_retrieve_body($res), true);
         if ($code >= 300) {
-            throw new Exception($data['error'] ?? "HTTP $code");
+            throw new Exception(esc_html($data['error'] ?? "HTTP $code"));
         }
         return $data;
     }
@@ -249,10 +252,10 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
     public function renew_charge($order)
     {
         if ($order->is_paid() || $order->get_payment_method() !== $this->id) {
-            throw new Exception(__('This order no longer needs payment.', 'codi-checkout'));
+            throw new Exception(esc_html__('This order no longer needs payment.', 'codi-checkout'));
         }
         if ((int) $order->get_meta('_codi_expires_at') > time()) {
-            throw new Exception(__('Your code is still valid.', 'codi-checkout'));
+            throw new Exception(esc_html__('Your code is still valid.', 'codi-checkout'));
         }
         if ($order->get_meta('_codi_parts')) {
             // Split bill: keep who already paid, new QR codes only for the rest.
@@ -265,7 +268,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         }
         $current = $this->api('GET', '/charges/' . rawurlencode($order->get_meta('_codi_charge_id')));
         if ($current['status'] !== 'PENDING' || (float) $current['paidTotal'] > 0) {
-            throw new Exception(__('This order already received payments; please contact the store.', 'codi-checkout'));
+            throw new Exception(esc_html__('This order already received payments; please contact the store.', 'codi-checkout'));
         }
         $this->create_charge($order);
         $order->add_order_note(__('The customer generated a new CoDi QR (the previous one expired).', 'codi-checkout'));
@@ -276,7 +279,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
     public function split_order($order, $parts, $phones)
     {
         if ($order->is_paid() || !$order->has_status('pending')) {
-            throw new Exception(__('This order can no longer be split.', 'codi-checkout'));
+            throw new Exception(esc_html__('This order can no longer be split.', 'codi-checkout'));
         }
         $resplit = (bool) $order->get_meta('_codi_parts');
         $charge_id = $order->get_meta('_codi_charge_id');
@@ -287,7 +290,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
             ]);
         } catch (Exception $e) {
             if (str_contains($e->getMessage(), 'can no longer be split')) {
-                throw new Exception(__('Someone already paid, so the split can no longer change.', 'codi-checkout'));
+                throw new Exception(esc_html__('Someone already paid, so the split can no longer change.', 'codi-checkout'));
             }
             throw $e;
         }
@@ -322,7 +325,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         try {
             $charge = $this->api('GET', '/charges/' . rawurlencode($charge_id));
         } catch (Exception $e) {
-            return ['status' => 'ERROR', 'message' => $e->getMessage()];
+            return ['status' => 'ERROR', 'message' => codi_checkout_error_text($e)];
         }
         $this->note_refunds($order, $charge['refunds'] ?? []);
         if ($charge['status'] === 'PAID') {
@@ -474,7 +477,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                 <label><?php esc_html_e('How many people?', 'codi-checkout'); ?>
                     <select name="parts" id="codi-split-n">
                         <?php for ($i = 2; $i <= $this->store_options()['maxParts']; $i++) : ?>
-                            <option value="<?php echo $i; ?>"><?php echo $i; ?></option>
+                            <option value="<?php echo esc_attr($i); ?>"><?php echo esc_html($i); ?></option>
                         <?php endfor; ?>
                     </select>
                 </label>

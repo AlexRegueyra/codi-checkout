@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CoDi Checkout for WooCommerce
  * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
- * Version: 0.5.3
+ * Version: 0.6.0
  * Requires at least: 6.4
  * Requires PHP: 8.0
  * License: MIT
@@ -16,9 +16,11 @@ if (!defined('ABSPATH')) {
 }
 
 define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
-define('CODI_CHECKOUT_VERSION', '0.5.3');
+define('CODI_CHECKOUT_VERSION', '0.6.0');
 
 add_action('init', function () {
+    // Bundled translations (the plugin is not hosted on WordPress.org, so WordPress won't fetch them).
+    // phpcs:ignore PluginCheck.CodeAnalysis.DiscouragedFunctions.load_plugin_textdomainFound
     load_plugin_textdomain('codi-checkout', false, dirname(plugin_basename(__FILE__)) . '/languages');
 });
 
@@ -53,7 +55,19 @@ add_action('before_woocommerce_init', function () {
     }
 });
 
+/**
+ * Exception messages are escaped when thrown (they may carry backend text); this returns the plain
+ * text for JSON responses, which the page renders with textContent.
+ */
+function codi_checkout_error_text(Exception $e): string
+{
+    return wp_specialchars_decode($e->getMessage(), ENT_QUOTES);
+}
+
 // Status polling from the thank-you page (works for guests too).
+// phpcs:disable WordPress.Security.NonceVerification -- public endpoint for the customer's payment page
+// (guests included, and pages that stay open for a long time); access is authorized by the order key, as
+// WooCommerce does on its own order-received page.
 add_action('wp_ajax_codi_status', 'codi_checkout_ajax_status');
 add_action('wp_ajax_nopriv_codi_status', 'codi_checkout_ajax_status');
 
@@ -87,14 +101,14 @@ function codi_checkout_ajax_split()
     }
     $parts = absint($_POST['parts'] ?? 0);
     $phones = array_map(
-        fn($p) => preg_replace('/\D/', '', sanitize_text_field(wp_unslash($p))),
-        (array) ($_POST['phones'] ?? [])
+        fn($p) => preg_replace('/\D/', '', sanitize_text_field($p)),
+        (array) wp_unslash($_POST['phones'] ?? []) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each item is sanitized above
     );
     $gateway = WC()->payment_gateways()->payment_gateways()['codi'] ?? null;
     try {
         $gateway->split_order($order, $parts, $phones);
     } catch (Exception $e) {
-        wp_send_json_error(['message' => $e->getMessage()], 400);
+        wp_send_json_error(['message' => codi_checkout_error_text($e)], 400);
     }
     wp_send_json_success();
 }
@@ -115,10 +129,11 @@ function codi_checkout_ajax_renew()
     try {
         $gateway->renew_charge($order);
     } catch (Exception $e) {
-        wp_send_json_error(['message' => $e->getMessage()], 400);
+        wp_send_json_error(['message' => codi_checkout_error_text($e)], 400);
     }
     wp_send_json_success();
 }
+// phpcs:enable WordPress.Security.NonceVerification
 
 // Background sweep: confirms paid orders even if the customer closed the page.
 add_filter('cron_schedules', function ($schedules) {
@@ -265,7 +280,7 @@ add_action('admin_notices', function () {
     if (!current_user_can('manage_woocommerce') || !($gw = codi_checkout_gateway())) {
         return;
     }
-    if (($_GET['section'] ?? '') === 'codi') {
+    if (sanitize_key(wp_unslash($_GET['section'] ?? '')) === 'codi') { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only check of the current admin screen
         return;
     }
     $missing = !$gw->get_option('backend_url') || !$gw->get_option('store_key');
@@ -314,7 +329,7 @@ function codi_checkout_order_box($post_or_order)
     try {
         $c = codi_checkout_gateway()->fetch_charge($order);
     } catch (Exception $e) {
-        echo '<p>' . esc_html($e->getMessage()) . '</p>';
+        echo '<p>' . esc_html(codi_checkout_error_text($e)) . '</p>';
         return;
     }
     if (!$c) {
@@ -327,12 +342,14 @@ function codi_checkout_order_box($post_or_order)
         'PAID' => __('Paid', 'codi-checkout'),
     ];
     echo '<p><strong>' . esc_html($labels[$c['status']] ?? $c['status']) . '</strong><br>';
+    /* translators: 1: amount received, 2: order total (both formatted, e.g. "$1.00"). */
     printf(esc_html__('%1$s of %2$s MXN received', 'codi-checkout'), '$' . esc_html(number_format((float) $c['paidTotal'], 2)), '$' . esc_html(number_format((float) $c['amount'], 2)));
     echo '</p>';
     if (!empty($c['parts'])) {
         echo '<ul>';
         foreach ($c['parts'] as $p) {
             printf('<li>%s — $%s %s</li>',
+                /* translators: %d: person number in a split bill. */
                 esc_html(sprintf(__('Person %d', 'codi-checkout'), $p['part'])),
                 esc_html(number_format((float) $p['amount'], 2)),
                 !empty($p['paid']) ? '✓' : '…');
