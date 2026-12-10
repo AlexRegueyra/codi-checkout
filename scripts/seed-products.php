@@ -16,7 +16,7 @@ foreach ($catalog as [$name, $slug, $regular, $sale, $digital, $desc]) {
     $p->set_name($name); $p->set_sku("demo-$slug"); $p->set_status('publish');
     $p->set_regular_price($regular); $p->set_sale_price($sale);
     $p->set_description($desc); $p->set_short_description($desc);
-    $p->set_virtual($digital); $p->set_downloadable($digital);
+    $p->set_virtual(true); $p->set_downloadable($digital);
     if (!$p->get_image_id()) {
         $tmp = wp_tempnam("$slug.png"); copy("/demo-images/$slug.png", $tmp);
         $id = media_handle_sideload(['name' => "$slug.png", 'tmp_name' => $tmp], 0, $name);
