@@ -1,0 +1,24 @@
+GUION PARA GRABAR (léelo tal cual: los subtítulos del video ya dicen esto)
+Deja 2 segundos de silencio entre cada párrafo. Una sola grabación, de corrido.
+
+[03]  El cliente compra como siempre, y en el checkout elige Paga con CoDi.
+
+[04]  Escanea el código con la app de su banco y confirma. Este es un pago real.
+
+[05]  Listo. Sin capturar tarjeta, el pedido se confirma solo en segundos.
+
+[06]  Y si es un producto digital, la descarga le llega por correo en cuanto se confirma el pago.
+
+[07]  Ahora, lo que nos hace diferentes: pagar entre varios. Una pizza, un regalo, la cuenta con amigos.
+
+[08]  Dividen la cuenta. A uno le llega el cobro directo a la app de su banco, con solo poner su celular. El otro paga con su propio QR.
+
+[09]  Cada quien paga su parte, y cuando entra el total, el pedido se confirma.
+
+[10]  Para la tienda, es un plugin: se sube, se pegan dos datos y se prueba la conexión con un clic.
+
+[11]  Cada pedido muestra el cobro en vivo: quién ya pagó, cuánto y con qué transacción.
+
+[12]  Por dentro, corre en AWS: Lambda en Python, API Gateway y DynamoDB, todo desplegado con CDK. Verifica la firma de cada webhook, nunca cuenta un pago dos veces, y el proveedor de pagos es intercambiable.
+
+[13]  CoDi Checkout para WooCommerce. Cobra sin comisiones. El código es abierto.
