@@ -19,15 +19,24 @@ chmod +x /usr/libexec/docker/cli-plugins/docker-compose
 
 [ -d /opt/codi-checkout ] || git clone --depth 1 "$REPO_URL" /opt/codi-checkout
 cd /opt/codi-checkout
+git pull --ff-only || true
 
 rand() { openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 20; }
-DB_PASSWORD=$(rand); DB_ROOT_PASSWORD=$(rand); ADMIN_PASS=$(rand); JURY_PASS=$(rand)
-cat > deploy/demo/.env <<ENV
+# Idempotent: re-running keeps the same passwords (the DB volume depends on them).
+if [ -f deploy/demo/.env ]; then
+  set -a; . deploy/demo/.env; set +a
+else
+  DB_PASSWORD=$(rand); DB_ROOT_PASSWORD=$(rand); ADMIN_PASS=$(rand); JURY_PASS=$(rand)
+  cat > deploy/demo/.env <<ENV
 DB_PASSWORD=$DB_PASSWORD
 DB_ROOT_PASSWORD=$DB_ROOT_PASSWORD
 SITE_HOST=$SITE_HOST
+ADMIN_PASS=$ADMIN_PASS
+JURY_PASS=$JURY_PASS
+API_URL=$API_URL
 ENV
-chmod 600 deploy/demo/.env
+  chmod 600 deploy/demo/.env
+fi
 
 export COMPOSE_FILE=deploy/demo/compose.yml DB_PASSWORD DB_ROOT_PASSWORD SITE_HOST
 SITE_URL="https://$SITE_HOST" ADMIN_PASS="$ADMIN_PASS" MAIL_URL="https://$SITE_HOST/correos/" \

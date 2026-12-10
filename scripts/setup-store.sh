@@ -46,7 +46,7 @@ wp eval '
 $ids = wc_get_products(["limit" => -1, "downloadable" => true, "return" => "ids"]);  // after seeding
 foreach ($ids as $id) { $p = wc_get_product($id); if (!$p->get_downloads()) {
   $d = new WC_Product_Download(); $d->set_name("Guía PDF");
-  $d->set_file(content_url("uploads/woocommerce_uploads/guia-cobra-sin-comisiones.pdf"));
+  $d->set_file(WP_CONTENT_DIR . "/uploads/woocommerce_uploads/guia-cobra-sin-comisiones.pdf");
   $p->set_downloads([$d]); $p->save(); } }
 update_option("show_on_front", "page"); update_option("page_on_front", wc_get_page_id("shop"));
 update_option("blogdescription", "Paga con CoDi desde tu banco, sin comisiones");
