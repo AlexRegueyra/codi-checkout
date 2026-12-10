@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CoDi Checkout for WooCommerce
  * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
- * Version: 0.5.1
+ * Version: 0.5.2
  * Requires at least: 6.4
  * Requires PHP: 8.0
  * License: MIT
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
-define('CODI_CHECKOUT_VERSION', '0.5.1');
+define('CODI_CHECKOUT_VERSION', '0.5.2');
 
 add_action('init', function () {
     load_plugin_textdomain('codi-checkout', false, dirname(plugin_basename(__FILE__)) . '/languages');
@@ -194,6 +194,16 @@ function codi_checkout_refund_line($r)
     }
     return $line;
 }
+
+// The payment page link (it carries the secret order key) must keep working while the order is
+// unpaid: it's what we email to the customer and what friends open to pay their share. WooCommerce
+// would otherwise ask for the billing email once the visit isn't in the buyer's session.
+add_filter('woocommerce_order_email_verification_required', function ($required, $order = null, $context = '') {
+    if ($order instanceof WC_Order && $order->get_payment_method() === 'codi' && $order->has_status('pending')) {
+        return false;
+    }
+    return $required;
+}, 10, 3);
 
 // Never let a customer cancel an order that already received part of its payment.
 add_filter('woocommerce_valid_order_statuses_for_cancel', function ($statuses, $order = null) {
