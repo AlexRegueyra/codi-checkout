@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CoDi Checkout for WooCommerce
  * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
- * Version: 0.5.0
+ * Version: 0.5.1
  * Requires at least: 6.4
  * Requires PHP: 8.0
  * License: MIT
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
-define('CODI_CHECKOUT_VERSION', '0.5.0');
+define('CODI_CHECKOUT_VERSION', '0.5.1');
 
 add_action('init', function () {
     load_plugin_textdomain('codi-checkout', false, dirname(plugin_basename(__FILE__)) . '/languages');

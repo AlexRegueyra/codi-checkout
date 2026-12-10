@@ -41,6 +41,7 @@ def h(monkeypatch):
         calls = []
 
         def fake_pey(self, path, payload):
+            json.dumps(payload)  # what the real client sends must be JSON-serializable
             calls.append((path, payload))
             if path == "/codi/pn":
                 return {"transactionId": f"PNTX{len(calls)}", "codiId": "1" * 20}
@@ -335,3 +336,36 @@ def test_refund_records_payer_account(h):
     r = get(h, c["chargeId"])["refunds"]
     assert r == [{"transactionId": "tx2", "amount": 100, "clabe": "002180000000003699",
                   "bankCode": "40002", "trackingKey": "TRK2"}]
+
+
+def test_renew_only_unpaid_parts_after_expiry(h):
+    _, c = create(h, 100)
+    _, s = split(h, c["chargeId"], 2, ["5512345678"])
+    push, qr = s["parts"]
+    pn = {"type": "codi.pn.payment_received", "amount": 50, "transactionId": push["pushRef"],
+          "datePaid": int(time.time()), "metadata": {}}
+    signed_webhook(h, pn)
+    renew = lambda: api(h, "POST", f"/charges/{c['chargeId']}/renew-parts", {}, {"x-store-key": STORE_KEY})
+    assert renew()[0] == 409  # still valid
+    h.TABLE.update_item(Key={"pk": f"charge#{c['chargeId']}"}, UpdateExpression="SET expiresAt = :e",
+                        ExpressionAttributeValues={":e": 1})
+    code, body = renew()
+    assert code == 200
+    p1, p2 = body["parts"]
+    assert p1["paid"] and p1["kind"] == "push" and p1["pushRef"] == push["pushRef"]  # untouched
+    assert not p2["paid"] and p2["qrRef"] != qr["qrRef"]
+    # the new QR settles the order
+    pay = payment(c["chargeId"], "tx2", 50, qr=p2["qrRef"])
+    del pay["metadata"]
+    assert signed_webhook(h, pay)[1]["status"] == "PAID"
+    assert [p["paid"] for p in get(h, c["chargeId"])["parts"]] == [True, True]
+
+
+def test_renew_turns_expired_push_into_qr(h):
+    _, c = create(h, 100)
+    split(h, c["chargeId"], 2, ["5512345678"])
+    h.TABLE.update_item(Key={"pk": f"charge#{c['chargeId']}"}, UpdateExpression="SET expiresAt = :e",
+                        ExpressionAttributeValues={":e": 1})
+    _, body = api(h, "POST", f"/charges/{c['chargeId']}/renew-parts", {}, {"x-store-key": STORE_KEY})
+    assert body["parts"][0]["kind"] == "qr" and body["parts"][0]["pushExpired"]
+    assert "pushRef" not in body["parts"][0]

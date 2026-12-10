@@ -6,6 +6,7 @@ Store key: dev-store-key. Simulate a CoDi payment (signed like Pey would):
     curl -X POST localhost:8787/simulate/pay/<chargeId>            # pays the full amount
     curl -X POST localhost:8787/simulate/pay/<chargeId>?part=2     # pays one split part
     curl -X POST "localhost:8787/simulate/pay/<chargeId>?ref=<qrRef>&amount=1"  # pays any QR, e.g. an old one
+    curl -X POST localhost:8787/simulate/expire/<chargeId>         # makes its codes expire now
 """
 
 import base64
@@ -110,6 +111,10 @@ class Server(BaseHTTPRequestHandler):
 
     def _dispatch(self, method):
         url = urlparse(self.path)
+        if method == "POST" and url.path.startswith("/simulate/expire/"):
+            handler.TABLE.update_item(Key={"pk": f"charge#{url.path.rsplit('/', 1)[1]}"},
+                                      UpdateExpression="SET expiresAt = :e", ExpressionAttributeValues={":e": 1})
+            return self._send(200, {"expired": True})
         if method == "POST" and url.path.startswith("/simulate/pay/"):
             q = parse_qs(url.query)
             return self._send(*simulate_payment(url.path.rsplit("/", 1)[1], q.get("part", [None])[0],

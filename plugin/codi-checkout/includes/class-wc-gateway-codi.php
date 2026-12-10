@@ -254,6 +254,15 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         if ((int) $order->get_meta('_codi_expires_at') > time()) {
             throw new Exception(__('Your code is still valid.', 'codi-checkout'));
         }
+        if ($order->get_meta('_codi_parts')) {
+            // Split bill: keep who already paid, new QR codes only for the rest.
+            $res = $this->api('POST', '/charges/' . rawurlencode($order->get_meta('_codi_charge_id')) . '/renew-parts', $this->store_options());
+            $order->update_meta_data('_codi_parts', $res['parts']);
+            $order->update_meta_data('_codi_expires_at', time() + $this->store_options()['expiresIn']);
+            $order->add_order_note(__('The split codes expired; the customer generated new QR codes for the people who had not paid.', 'codi-checkout'));
+            $order->save();
+            return true;
+        }
         $current = $this->api('GET', '/charges/' . rawurlencode($order->get_meta('_codi_charge_id')));
         if ($current['status'] !== 'PENDING' || (float) $current['paidTotal'] > 0) {
             throw new Exception(__('This order already received payments; please contact the store.', 'codi-checkout'));
@@ -413,6 +422,9 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                         <div class="codi-part<?php echo !empty($p['paid']) ? ' is-paid' : ''; ?>" data-part="<?php echo esc_attr($p['part']); ?>">
                             <p class="codi-part-title"><?php /* translators: %d: person number */ echo esc_html(sprintf(__('Person %d', 'codi-checkout'), $p['part'])); ?></p>
                             <p class="codi-part-amount">$<?php echo esc_html(number_format((float) $p['amount'], 2)); ?></p>
+                            <?php if (!empty($p['pushExpired']) && empty($p['paid'])) : ?>
+                                <p class="codi-push-error">⏱️ <?php /* translators: %s: last 4 digits of the phone */ echo wp_kses(sprintf(__('The request to the phone ending in <strong>%s</strong> expired. Pay with this QR instead.', 'codi-checkout'), esc_html($p['phoneLast4'] ?? '')), ['strong' => []]); ?></p>
+                            <?php endif; ?>
                             <?php if (!empty($p['pushError'])) : ?>
                                 <p class="codi-push-error">⚠️ <?php /* translators: 1: last 4 digits of the phone, 2: reason from the bank network */ echo wp_kses(sprintf(__('We could not send the request to the phone ending in <strong>%1$s</strong> (%2$s). Pay with this QR instead.', 'codi-checkout'), esc_html($p['phoneLast4'] ?? ''), esc_html($p['pushError'])), ['strong' => []]); ?></p>
                             <?php endif; ?>

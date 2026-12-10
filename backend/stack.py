@@ -43,6 +43,7 @@ class CodiCheckoutStack(Stack):
             (apigw.HttpMethod.POST, "/charges"),
             (apigw.HttpMethod.GET, "/charges/{id}"),
             (apigw.HttpMethod.POST, "/charges/{id}/split"),
+            (apigw.HttpMethod.POST, "/charges/{id}/renew-parts"),
             (apigw.HttpMethod.GET, "/health"),
             (apigw.HttpMethod.POST, "/webhooks/{provider}"),
         ]:

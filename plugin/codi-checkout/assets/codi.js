@@ -74,7 +74,9 @@
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'button codi-renew';
-    btn.textContent = __('Generate a new QR', 'codi-checkout');
+    var split = !!document.querySelector('.codi-parts');
+    var label = split ? __('New QR codes for who hasn’t paid', 'codi-checkout') : __('Generate a new QR', 'codi-checkout');
+    btn.textContent = label;
     btn.addEventListener('click', function () {
       btn.disabled = true;
       btn.textContent = __('Generating…', 'codi-checkout');
@@ -87,7 +89,7 @@
         })
         .catch(function () {
           btn.disabled = false;
-          btn.textContent = __('Generate a new QR', 'codi-checkout');
+          btn.textContent = label;
         });
     });
     timerEl.appendChild(btn);

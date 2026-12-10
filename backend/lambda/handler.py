@@ -263,6 +263,50 @@ def split_charge(event, charge_id):
     return resp(201, {"chargeId": charge_id, "parts": parts})
 
 
+def renew_parts(event, charge_id):
+    """Fresh QR codes for the shares nobody paid once the split expired. Paid shares stay as they are."""
+    if not store_authorized(event):
+        return resp(401, {"error": "unauthorized"})
+    item = TABLE.get_item(Key={"pk": f"charge#{charge_id}"}).get("Item")
+    if not item:
+        return resp(404, {"error": "not found"})
+    parts = item.get("parts") or []
+    if not parts or item["status"] == "PAID":
+        return resp(409, {"error": "nothing to renew"})
+    if int(item.get("expiresAt") or 0) > time.time():
+        return resp(409, {"error": "still valid"})
+
+    data = json.loads(raw_body(event) or "{}")
+    opts = store_options(data)
+    p = provider()
+    round_ = int(item.get("splitRound", 0))
+    expires_in = int(item.get("expiresIn") or opts["expires_in"])
+    account = item.get("account") or opts["account"]
+    n = len(parts)
+    renewed = 0
+    for idx, part in enumerate(parts):
+        if part.get("paid"):
+            continue
+        i = int(part["part"])
+        concept = f"Pedido {item['orderId']} parte {i}/{n}"[:40]
+        qr = p.create_qr(part["amount"], concept, expires_in, {"chargeId": charge_id, "part": i, "round": round_}, account)
+        link_ref(p.name, qr["ref"], charge_id, i, round_)
+        if part.get("kind") == "push":
+            part["pushExpired"] = True  # the phone request expired: this person now pays by QR
+        part.update(kind="qr", qrRef=qr["ref"], qrImage=qr.get("qrImage") or "")
+        part.pop("pushRef", None)
+        part.pop("pushError", None)
+        renewed += 1
+    if not renewed:
+        return resp(409, {"error": "nothing to renew"})
+    TABLE.update_item(
+        Key={"pk": f"charge#{charge_id}"},
+        UpdateExpression="SET parts = :p, expiresAt = :e",
+        ExpressionAttributeValues={":p": parts, ":e": int(time.time()) + expires_in},
+    )
+    return resp(200, {"chargeId": charge_id, "parts": parts})
+
+
 def _save_split(charge_id, parts, expires_in, round_):
     TABLE.update_item(
         Key={"pk": f"charge#{charge_id}"},
@@ -365,6 +409,8 @@ def handler(event, _context):
             return health(event)
         if method == "POST" and path == "/charges":
             return create_charge(event)
+        if method == "POST" and path.startswith("/charges/") and path.endswith("/renew-parts"):
+            return renew_parts(event, path.split("/")[2])
         if method == "POST" and path.startswith("/charges/") and path.endswith("/split"):
             return split_charge(event, path.split("/")[2])
         if method == "GET" and path.startswith("/charges/"):
