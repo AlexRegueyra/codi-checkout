@@ -10,6 +10,7 @@ Plugin de WordPress que permite a cualquier tienda WooCommerce **cobrar con CoDi
   <a href="https://youtu.be/ciZd41MTdFc"><img src="https://img.shields.io/badge/▶_Ver_video-2:20-red?style=for-the-badge" alt="Ver video"></a>
   <a href="https://codi-demo-18-224-99-9.sslip.io"><img src="https://img.shields.io/badge/Probar_la_demo-tienda_en_vivo-0f766e?style=for-the-badge" alt="Probar la demo"></a>
   <a href="https://github.com/AlexRegueyra/codi-checkout/releases/latest/download/codi-checkout.zip"><img src="https://img.shields.io/badge/Descargar_plugin-.zip-21759b?style=for-the-badge&logo=wordpress" alt="Descargar plugin"></a>
+<br><a href="https://github.com/AlexRegueyra/codi-checkout/actions/workflows/ci.yml"><img src="https://github.com/AlexRegueyra/codi-checkout/actions/workflows/ci.yml/badge.svg" alt="CI: pruebas, cdk synth y Plugin Check"></a>
 </p>
 
 > Construido para el **[Hackatón México 2026](https://pey.build)** · Participa en el **premio general** y en el **Bounty de WordPress** (WordPress + AWS CDK + Lambda en Python + DynamoDB) · Hecho con la [API de Pey](https://docs.pey.mx).
