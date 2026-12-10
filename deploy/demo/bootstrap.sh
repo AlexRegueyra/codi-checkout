@@ -25,6 +25,10 @@ rand() { openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 20; }
 # Idempotent: re-running keeps the same passwords (the DB volume depends on them).
 if [ -f deploy/demo/.env ]; then
   set -a; . deploy/demo/.env; set +a
+  for v in ADMIN_PASS JURY_PASS; do
+    if [ -z "${!v:-}" ]; then printf -v "$v" '%s' "$(rand)"; echo "$v=${!v}" >> deploy/demo/.env; fi
+  done
+  grep -q '^API_URL=' deploy/demo/.env || echo "API_URL=$API_URL" >> deploy/demo/.env
 else
   DB_PASSWORD=$(rand); DB_ROOT_PASSWORD=$(rand); ADMIN_PASS=$(rand); JURY_PASS=$(rand)
   cat > deploy/demo/.env <<ENV
@@ -45,7 +49,8 @@ SITE_URL="https://$SITE_HOST" ADMIN_PASS="$ADMIN_PASS" MAIL_URL="https://$SITE_H
 wp() { docker compose run --rm --entrypoint php cli -d memory_limit=1G /usr/local/bin/wp "$@"; }
 STORE_KEY=$(aws ssm get-parameter --region "$AWS_REGION" --name /codi-checkout/store-key --with-decryption --query Parameter.Value --output text)
 wp option update woocommerce_codi_settings "{\"enabled\":\"yes\",\"backend_url\":\"$API_URL\",\"store_key\":\"$STORE_KEY\",\"expiration_minutes\":\"15\",\"max_parts\":\"10\"}" --format=json
-wp user get jurado >/dev/null 2>&1 || wp user create jurado jurado@example.com --role=shop_manager --user_pass="$JURY_PASS" --display_name="Jurado Hackatón"
+wp user update admin --user_pass="$ADMIN_PASS" --skip-email >/dev/null
+wp user get jurado >/dev/null 2>&1 && wp user update jurado --user_pass="$JURY_PASS" --skip-email >/dev/null || wp user create jurado jurado@example.com --role=shop_manager --user_pass="$JURY_PASS" --display_name="Jurado Hackatón"
 wp option update blogdescription "Demo pública · Paga con CoDi desde tu banco, sin comisiones"
 
 aws ssm put-parameter --region "$AWS_REGION" --overwrite --type SecureString --name /codi-checkout/demo-credentials \
