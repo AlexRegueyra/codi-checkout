@@ -104,6 +104,51 @@ El asistente pide las llaves sin mostrarlas y las guarda cifradas en AWS SSM (Se
 
 > En tiendas con poco tráfico, WP-Cron solo corre cuando alguien visita el sitio. Para que el barrido sea puntual, configura un cron real del sistema que llame `wp-cron.php`. Es la recomendación estándar de WordPress.
 
+## Usa la API desde cualquier plataforma
+
+El plugin es solo un cliente. Todo el cobro vive en la API del backend, así que cualquier sistema que haga peticiones HTTP puede usarla: otra tienda (Shopify, una tienda a la medida), una app móvil, un punto de venta o un sistema de facturación.
+
+| Método | Ruta | Para qué |
+| --- | --- | --- |
+| `POST` | `/charges` | Crea un cobro con su QR de CoDi |
+| `GET` | `/charges/{id}` | Estado del cobro: `PENDING`, `PARTIAL` o `PAID`, con transacciones y partes |
+| `POST` | `/charges/{id}/split` | Divide la cuenta entre 2 y 10 personas (QR o cobro directo al celular) |
+| `POST` | `/charges/{id}/renew-parts` | QR nuevos solo para quienes faltan, cuando venció el tiempo |
+| `GET` | `/health` | Verifica la conexión y el proveedor |
+| `POST` | `/webhooks/{provider}` | Lo llama el proveedor de pagos; verifica la firma |
+
+Las rutas de `/charges` piden el encabezado `x-store-key` con la llave de tienda. **Esa llave va en tu servidor, nunca en una app o página que el cliente pueda inspeccionar.**
+
+**1. Crear un cobro**
+
+```bash
+curl -X POST "$API_URL/charges" \
+  -H "x-store-key: $STORE_KEY" -H "content-type: application/json" \
+  -d '{"amount": "250.00", "orderId": "A-1001", "concept": "Pedido A-1001"}'
+```
+
+Responde `201` con `chargeId`, `qrImage` (la imagen del QR para mostrar), `qrString` y `expiresAt`. Opcionales: `expiresIn` (segundos, de 360 a 3600) y `account` (cuenta destino en el proveedor).
+
+**2. Dividir la cuenta (opcional)**
+
+```bash
+curl -X POST "$API_URL/charges/$CHARGE_ID/split" \
+  -H "x-store-key: $STORE_KEY" -H "content-type: application/json" \
+  -d '{"parts": 2, "phones": ["5512345678", ""]}'
+```
+
+Cada parte con celular recibe el cobro directo en la app de su banco; las que van vacías reciben su propio QR. Si un celular no está registrado en CoDi, esa parte recibe un QR en su lugar.
+
+**3. Saber si ya pagaron**
+
+```js
+const res = await fetch(`${API_URL}/charges/${chargeId}`, { headers: { "x-store-key": STORE_KEY } });
+const { status, paidTotal, parts, refunds } = await res.json();
+if (status === "PAID") { /* confirmar el pedido */ }
+```
+
+El backend recibe la confirmación del banco por webhook, así que basta con consultar el estado (por ejemplo, cada 3 segundos mientras el cliente está en la pantalla de pago, y en un proceso periódico para los que cerraron la página). Si alguien paga de más, `refunds` dice cuánto devolver y a qué cuenta.
+
 ## Desarrollo local (sin AWS ni dinero real)
 
 ```bash
