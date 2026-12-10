@@ -40,6 +40,8 @@
         renderParts(d);
         var cancel = document.getElementById('codi-cancel');
         if (cancel && Number(d.paidTotal) > 0) cancel.remove();
+        var resplit = document.querySelector('.codi-parts ~ #codi-split');
+        if (resplit && Number(d.paidTotal) > 0) resplit.remove();
         if (d.status === 'PAID') {
           done = true;
           document.getElementById('codi-box').classList.add('codi-paid');

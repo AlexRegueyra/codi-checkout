@@ -104,8 +104,8 @@ def store_options(data):
     }
 
 
-def link_ref(prov, ref, charge_id, part=None):
-    item = {"pk": f"ref#{prov}#{ref}", "chargeId": charge_id}
+def link_ref(prov, ref, charge_id, part=None, round_=0):
+    item = {"pk": f"ref#{prov}#{ref}", "chargeId": charge_id, "round": round_}
     if part is not None:
         item["part"] = part
     TABLE.put_item(Item=item)
@@ -183,6 +183,9 @@ def get_charge(event, charge_id):
         "chargeId", "orderId", "amount", "paidTotal", "status", "transactions", "expiresAt"
     )}
     body["parts"] = item.get("parts", [])
+    body["splitRound"] = item.get("splitRound", 0)
+    body["overpaid"] = max(item["paidTotal"] - item["amount"], 0)
+    body["refunds"] = item.get("refunds", [])
     return resp(200, body)
 
 
@@ -201,8 +204,12 @@ def split_charge(event, charge_id):
     item = TABLE.get_item(Key={"pk": f"charge#{charge_id}"}).get("Item")
     if not item:
         return resp(404, {"error": "not found"})
-    if item["status"] != "PENDING" or item["paidTotal"] > 0 or item.get("parts"):
+    # Splitting again ("changed the plan") is allowed while nobody has paid. The previous
+    # requests can't be revoked at the provider; they stay payable until they expire, and if
+    # one is paid anyway the extra money is flagged for refund (see provider_webhook).
+    if item["status"] != "PENDING" or item["paidTotal"] > 0:
         return resp(409, {"error": "this charge can no longer be split"})
+    round_ = int(item.get("splitRound", 0)) + 1
 
     data = json.loads(raw_body(event) or "{}")
     opts = store_options(data)
@@ -227,13 +234,13 @@ def split_charge(event, charge_id):
     parts = []
     for i, (amount, phone) in enumerate(zip(amounts, phones), start=1):
         concept = f"Pedido {item['orderId']} parte {i}/{n}"[:40]
-        meta = {"chargeId": charge_id, "part": i}
+        meta = {"chargeId": charge_id, "part": i, "round": round_}
         part = {"part": i, "amount": amount, "paid": False}
         if phone:
             try:
                 push = p.create_push(amount, phone, concept, expires_in, meta, account)
                 part.update(kind="push", phoneLast4=phone[-4:], pushRef=push["ref"])
-                link_ref(p.name, push["ref"], charge_id, i)
+                link_ref(p.name, push["ref"], charge_id, i, round_)
             except ProviderError as e:
                 if not e.rejected:
                     raise
@@ -246,15 +253,24 @@ def split_charge(event, charge_id):
         if not phone:
             qr = p.create_qr(amount, concept, expires_in, meta, account)
             part.update(kind="qr", qrRef=qr["ref"], qrImage=qr.get("qrImage") or "")
-            link_ref(p.name, qr["ref"], charge_id, i)
+            link_ref(p.name, qr["ref"], charge_id, i, round_)
         parts.append(part)
 
+    try:
+        _save_split(charge_id, parts, expires_in, round_)
+    except TABLE.meta.client.exceptions.ConditionalCheckFailedException:
+        return resp(409, {"error": "this charge can no longer be split"})
+    return resp(201, {"chargeId": charge_id, "parts": parts})
+
+
+def _save_split(charge_id, parts, expires_in, round_):
     TABLE.update_item(
         Key={"pk": f"charge#{charge_id}"},
-        UpdateExpression="SET parts = :p, expiresAt = :e",
-        ExpressionAttributeValues={":p": parts, ":e": int(time.time()) + expires_in},
+        UpdateExpression="SET parts = :p, expiresAt = :e, splitRound = :r",
+        ConditionExpression="paidTotal = :zero",
+        ExpressionAttributeValues={":p": parts, ":e": int(time.time()) + expires_in, ":r": round_,
+                                   ":zero": 0},
     )
-    return resp(201, {"chargeId": charge_id, "parts": parts})
 
 
 def provider_webhook(event, name):
@@ -276,12 +292,15 @@ def provider_webhook(event, name):
 
     charge_id = payment.metadata.get("chargeId")
     part = payment.metadata.get("part")
+    round_ = payment.metadata.get("round")
     for ref in payment.refs:
         link = TABLE.get_item(Key={"pk": f"ref#{name}#{ref}"}).get("Item")
         if link:
             charge_id = charge_id or link["chargeId"]
             part = part or link.get("part")
+            round_ = round_ if round_ is not None else link.get("round")
             break
+    round_ = int(round_ or 0)
     if not charge_id:
         print(json.dumps({"webhook": "unknown_charge", "refs": payment.refs}))
         return resp(200, {"ignored": "unknown charge"})
@@ -302,18 +321,31 @@ def provider_webhook(event, name):
         ExpressionAttributeValues={
             ":a": payment.amount,
             ":t": [{"transactionId": payment.transaction_id, "amount": payment.amount,
-                    "datePaid": payment.date_paid}],
+                    "datePaid": payment.date_paid, "round": round_}],
         },
         ReturnValues="ALL_NEW",
     )["Attributes"]
 
     status = "PAID" if updated["paidTotal"] >= updated["amount"] else "PARTIAL"
     expr, values = "SET #s = :s", {":s": status}
+    current = part is not None and round_ == int(updated.get("splitRound", 0))
     parts = updated.get("parts") or []
-    idx = next((i for i, p_ in enumerate(parts) if str(p_["part"]) == str(part)), None)
-    if idx is not None:
+    idx = next((i for i, p_ in enumerate(parts) if str(p_["part"]) == str(part)), None) if current else None
+    if idx is not None and not parts[idx].get("paid"):
         expr += f", parts[{idx}].paid = :t"
         values[":t"] = True
+    # Payments that don't settle an open share still count (an old request paid after a
+    # re-split, the full-order QR paid after splitting…). If the order ends up over-paid,
+    # record what to give back and to whom: providers can't refund through the API.
+    over = min(payment.amount, updated["paidTotal"] - updated["amount"])
+    if over > 0:
+        m = payment.metadata
+        expr += ", refunds = list_append(if_not_exists(refunds, :empty), :r)"
+        values[":empty"] = []
+        values[":r"] = [{"transactionId": payment.transaction_id, "amount": over,
+                         "clabe": str(m.get("clabe") or ""), "bankCode": str(m.get("bankCode") or ""),
+                         "trackingKey": str(m.get("trackingKey") or "")}]
+        print(json.dumps({"webhook": "overpaid", "chargeId": charge_id, "amount": str(over)}))
     TABLE.update_item(
         Key={"pk": f"charge#{charge_id}"},
         UpdateExpression=expr,

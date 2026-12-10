@@ -31,3 +31,6 @@
 
 .codi-cancel { text-align: center; margin-top: 1em; font-size: .85em; }
 .codi-cancel a { color: #757575; }
+
+.codi-resplit-warning { color: #8a4b00; background: #fff4e0; border-radius: 8px; padding: .5em .7em; }
+.codi-parts ~ .codi-split { margin-top: 1em; }

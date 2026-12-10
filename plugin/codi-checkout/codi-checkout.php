@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CoDi Checkout for WooCommerce
  * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
- * Version: 0.4.0
+ * Version: 0.5.0
  * Requires at least: 6.4
  * Requires PHP: 8.0
  * License: MIT
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
-define('CODI_CHECKOUT_VERSION', '0.4.0');
+define('CODI_CHECKOUT_VERSION', '0.5.0');
 
 add_action('init', function () {
     load_plugin_textdomain('codi-checkout', false, dirname(plugin_basename(__FILE__)) . '/languages');
@@ -163,6 +163,36 @@ function codi_checkout_sweep()
     foreach ($orders as $order) {
         $gateway->sync_order($order);
     }
+    // Recently paid orders: an old QR or request can still be paid until it expires (max 1 h);
+    // that money must be flagged for refund.
+    foreach (wc_get_orders([
+        'status' => ['processing', 'completed'],
+        'payment_method' => 'codi',
+        'date_paid' => '>' . (time() - 2 * HOUR_IN_SECONDS),
+        'limit' => 25,
+    ]) as $order) {
+        $gateway->sync_order($order, true);
+    }
+}
+
+/** "$1.00 to CLABE 002180000000003699 (Banamex), tracking key …" for a refund record. */
+function codi_checkout_refund_line($r)
+{
+    $banks = [
+        '40002' => 'Banamex', '40012' => 'BBVA', '40014' => 'Santander', '40021' => 'HSBC',
+        '40030' => 'BanBajío', '40036' => 'Inbursa', '40044' => 'Scotiabank', '40058' => 'Banregio',
+        '40072' => 'Banorte', '40127' => 'Banco Azteca', '40137' => 'BanCoppel', '40167' => 'Hey Banco',
+        '90638' => 'Nu', '90646' => 'STP', '90722' => 'Mercado Pago',
+    ];
+    $bank = $banks[$r['bankCode'] ?? ''] ?? ($r['bankCode'] ?? '');
+    /* translators: 1: amount, 2: CLABE, 3: bank name */
+    $line = sprintf(__('$%1$s MXN to CLABE %2$s (%3$s)', 'codi-checkout'), number_format((float) $r['amount'], 2),
+        $r['clabe'] ?: '—', $bank ?: '?');
+    if (!empty($r['trackingKey'])) {
+        /* translators: %s: SPEI tracking key of the original payment */
+        $line .= ' · ' . sprintf(__('original payment tracking key %s', 'codi-checkout'), $r['trackingKey']);
+    }
+    return $line;
 }
 
 // Never let a customer cancel an order that already received part of its payment.
@@ -277,6 +307,15 @@ function codi_checkout_order_box($post_or_order)
                 !empty($p['paid']) ? '✓' : '…');
         }
         echo '</ul>';
+    }
+    if (!empty($c['refunds'])) {
+        echo '<div style="background:#fcf0f1;border-left:4px solid #d63638;padding:6px 8px;margin:8px 0">';
+        echo '<strong>' . esc_html__('Refund needed', 'codi-checkout') . '</strong>';
+        echo '<p style="margin:4px 0">' . esc_html__('This order received more than its total. Send back by SPEI from your bank:', 'codi-checkout') . '</p><ul style="margin:0">';
+        foreach ($c['refunds'] as $r) {
+            echo '<li>' . esc_html(codi_checkout_refund_line($r)) . '</li>';
+        }
+        echo '</ul></div>';
     }
     foreach ($c['transactions'] as $t) {
         echo '<p style="font-size:11px;color:#646970">tx ' . esc_html($t['transactionId']) . '</p>';

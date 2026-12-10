@@ -206,10 +206,7 @@ def test_split_validation(h):
     assert api(h, "POST", f"/charges/{c['chargeId']}/split", {"parts": 2})[0] == 401
 
 
-def test_cannot_split_twice_or_after_payment(h):
-    _, c = create(h, 100)
-    assert split(h, c["chargeId"], 2)[0] == 201
-    assert split(h, c["chargeId"], 2)[0] == 409
+def test_cannot_split_after_payment(h):
     _, c2 = create(h, 100)
     signed_webhook(h, payment(c2["chargeId"], "txA", 10, qr="IDC4"))
     assert split(h, c2["chargeId"], 2)[0] == 409
@@ -289,3 +286,52 @@ def test_provider_outage_is_502(h, monkeypatch):
 
     monkeypatch.setattr(pey.PeyProvider, "_post", down)
     assert create(h, 100)[0] == 502
+
+
+def test_resplit_while_nobody_paid(h):
+    _, c = create(h, 100)
+    _, first = split(h, c["chargeId"], 2)
+    code, second = split(h, c["chargeId"], 4)
+    assert code == 201 and len(second["parts"]) == 4
+    got = get(h, c["chargeId"])
+    assert got["splitRound"] == 2 and len(got["parts"]) == 4
+    assert first["parts"][0]["qrRef"] != second["parts"][0]["qrRef"]
+
+
+def test_resplit_refused_after_a_payment(h):
+    _, c = create(h, 100)
+    _, s = split(h, c["chargeId"], 2)
+    signed_webhook(h, payment(c["chargeId"], "tx1", 50, qr=s["parts"][0]["qrRef"], part=1))
+    assert split(h, c["chargeId"], 3)[0] == 409
+
+
+def test_old_request_paid_after_resplit_is_flagged_for_refund(h):
+    _, c = create(h, 100)
+    _, old = split(h, c["chargeId"], 2)
+    _, new = split(h, c["chargeId"], 2)
+    # someone pays a QR from the first split (metadata says round 1)
+    stale = payment(c["chargeId"], "tx-old", 50, qr=old["parts"][0]["qrRef"], part=1)
+    stale["metadata"]["externalMetadata"]["round"] = "1"
+    stale["metadata"].update(clabe="002180000000003699", bankCode="40002", trackingKey="TRK1")
+    assert signed_webhook(h, stale)[1]["status"] == "PARTIAL"
+    assert [p["paid"] for p in get(h, c["chargeId"])["parts"]] == [False, False]  # not a current share
+    # then both current shares are paid (metadata lost: resolved through the ref link)
+    for i, p in enumerate(new["parts"], start=1):
+        pay = payment(c["chargeId"], f"tx-new{i}", 50, qr=p["qrRef"])
+        del pay["metadata"]
+        signed_webhook(h, pay)
+    got = get(h, c["chargeId"])
+    assert got["status"] == "PAID" and got["overpaid"] == 50
+    assert [p["paid"] for p in got["parts"]] == [True, True]
+    assert len(got["refunds"]) == 1 and got["refunds"][0]["amount"] == 50
+
+
+def test_refund_records_payer_account(h):
+    _, c = create(h, 100)
+    signed_webhook(h, payment(c["chargeId"], "tx1", 100))
+    twice = payment(c["chargeId"], "tx2", 100)
+    twice["metadata"].update(clabe="002180000000003699", bankCode="40002", trackingKey="TRK2")
+    signed_webhook(h, twice)
+    r = get(h, c["chargeId"])["refunds"]
+    assert r == [{"transactionId": "tx2", "amount": 100, "clabe": "002180000000003699",
+                  "bankCode": "40002", "trackingKey": "TRK2"}]

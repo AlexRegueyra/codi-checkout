@@ -6,7 +6,7 @@ msgstr ""
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "MIME-Version: 1.0\n"
-"PO-Revision-Date: 2026-12-10T18:08:50+00:00\n"
+"PO-Revision-Date: 2026-12-10T18:17:29+00:00\n"
 "POT-Creation-Date: 2026-12-10T16:54:24+00:00\n"
 "Project-Id-Version: CoDi Checkout for WooCommerce 0.3.0\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/codi-checkout\n"
@@ -30,67 +30,88 @@ msgid "Invalid order."
 msgstr "Pedido inválido."
 
 #: codi-checkout.php:71
-#: codi-checkout.php:234
+#: codi-checkout.php:264
 msgid "Payment method unavailable."
 msgstr "Método de pago no disponible."
 
-#: codi-checkout.php:198
+#. translators: 1: amount, 2: CLABE, 3: bank name
+#: codi-checkout.php:189
+#, php-format
+msgid "$%1$s MXN to CLABE %2$s (%3$s)"
+msgstr "$%1$s MXN a la CLABE %2$s (%3$s)"
+
+#. translators: %s: SPEI tracking key of the original payment
+#: codi-checkout.php:193
+#, php-format
+msgid "original payment tracking key %s"
+msgstr "clave de rastreo del pago original %s"
+
+#: codi-checkout.php:228
 msgid "Settings"
 msgstr "Ajustes"
 
 #. translators: %s: settings link
-#: codi-checkout.php:219
+#: codi-checkout.php:249
 #, php-format
 msgid "Almost ready. Add your backend URL and store key in %s to start accepting CoDi."
 msgstr "Ya casi. Agrega la URL del backend y la llave de la tienda en %s para empezar a cobrar con CoDi."
 
-#: codi-checkout.php:220
+#: codi-checkout.php:250
 msgid "the settings"
 msgstr "los ajustes"
 
-#: codi-checkout.php:223
+#: codi-checkout.php:253
 msgid "CoDi only works with the store currency set to Mexican peso (MXN)."
 msgstr "CoDi solo funciona con la moneda de la tienda en pesos mexicanos (MXN)."
 
-#: codi-checkout.php:231
+#: codi-checkout.php:261
 msgid "Not allowed."
 msgstr "No permitido."
 
-#: codi-checkout.php:250
+#: codi-checkout.php:280
 msgid "This order was not paid with CoDi."
 msgstr "Este pedido no se pagó con CoDi."
 
-#: codi-checkout.php:260
+#: codi-checkout.php:290
 msgid "No CoDi charge yet."
 msgstr "Todavía no hay cobro CoDi."
 
-#: codi-checkout.php:264
+#: codi-checkout.php:294
 msgid "Waiting for payment"
 msgstr "Esperando pago"
 
-#: codi-checkout.php:265
+#: codi-checkout.php:295
 msgid "Partially paid"
 msgstr "Pagado parcialmente"
 
-#: codi-checkout.php:266
+#: codi-checkout.php:296
 msgid "Paid"
 msgstr "Pagado"
 
-#: codi-checkout.php:269
+#: codi-checkout.php:299
 #, php-format
 msgid "%1$s of %2$s MXN received"
 msgstr "%1$s de %2$s MXN recibidos"
 
 #. translators: %d: person number
-#: codi-checkout.php:275
-#: includes/class-wc-gateway-codi.php:372
+#: codi-checkout.php:305
+#: includes/class-wc-gateway-codi.php:414
 #, php-format
 msgid "Person %d"
 msgstr "Persona %d"
 
+#: codi-checkout.php:313
+#: includes/class-wc-gateway-codi.php:365
+msgid "Refund needed"
+msgstr "Devolución pendiente"
+
+#: codi-checkout.php:314
+msgid "This order received more than its total. Send back by SPEI from your bank:"
+msgstr "Este pedido recibió más que su total. Devuelve por SPEI desde tu banco:"
+
 #: includes/class-codi-blocks.php:41
 #: includes/class-wc-gateway-codi.php:226
-#: includes/class-wc-gateway-codi.php:363
+#: includes/class-wc-gateway-codi.php:405
 #: assets/codi-blocks.js:8
 msgid "Pay with CoDi"
 msgstr "Paga con CoDi"
@@ -250,103 +271,141 @@ msgstr "El cliente generó un nuevo QR de CoDi (el anterior venció)."
 msgid "This order can no longer be split."
 msgstr "Este pedido ya no se puede dividir."
 
-#. translators: %d: number of people
-#: includes/class-wc-gateway-codi.php:280
+#: includes/class-wc-gateway-codi.php:281
+msgid "Someone already paid, so the split can no longer change."
+msgstr "Alguien ya pagó, así que el reparto ya no se puede cambiar."
+
+#: includes/class-wc-gateway-codi.php:289
+#, php-format
+msgid "The customer changed the split to %d parts. Earlier requests stay valid at the bank until they expire; if one is paid anyway, the extra amount will be flagged for refund here."
+msgstr "El cliente cambió el reparto a %d partes. Los cobros anteriores siguen vigentes en el banco hasta que venzan; si alguno se paga, aquí se marcará lo que hay que devolver."
+
+#: includes/class-wc-gateway-codi.php:291
 #, php-format
 msgid "The customer split the payment into %d parts."
 msgstr "El cliente dividió el pago en %d partes."
 
-#: includes/class-wc-gateway-codi.php:313
+#: includes/class-wc-gateway-codi.php:325
 msgid "CoDi payment arrived after the order was cancelled; reopening it."
 msgstr "El pago CoDi llegó después de cancelar el pedido; se reabre."
 
 #. translators: %s: amount in MXN
-#: includes/class-wc-gateway-codi.php:319
+#: includes/class-wc-gateway-codi.php:331
 #, php-format
 msgid "CoDi payment received: $%s MXN."
 msgstr "Pago CoDi recibido: $%s MXN."
 
-#: includes/class-wc-gateway-codi.php:368
+#. translators: %s: amount, account and bank to refund
+#: includes/class-wc-gateway-codi.php:355
+#, php-format
+msgid "⚠️ Over-payment received. Refund %s by SPEI from your bank."
+msgstr "⚠️ Se recibió un pago de más. Devuelve %s por SPEI desde tu banco."
+
+#. translators: %s: order number
+#: includes/class-wc-gateway-codi.php:359
+#, php-format
+msgid "Order #%s received more than its total: refund needed"
+msgstr "El pedido #%s recibió más que su total: hay que devolver"
+
+#. translators: 1: order number, 2: amount, account and bank to refund
+#: includes/class-wc-gateway-codi.php:362
+#, php-format
+msgid "Order #%1$s was paid more than once (for example, someone paid an old QR after the bill was split again). Please refund %2$s by SPEI from your bank."
+msgstr "El pedido #%1$s se pagó de más (por ejemplo, alguien pagó un QR viejo después de rehacer el reparto). Devuelve %2$s por SPEI desde tu banco."
+
+#: includes/class-wc-gateway-codi.php:364
+msgid "View order"
+msgstr "Ver pedido"
+
+#: includes/class-wc-gateway-codi.php:410
 msgid "Waiting for payments…"
 msgstr "Esperando pagos…"
 
 #. translators: 1: last 4 digits of the phone, 2: reason from the bank network
-#: includes/class-wc-gateway-codi.php:375
+#: includes/class-wc-gateway-codi.php:417
 #, php-format
 msgid "We could not send the request to the phone ending in <strong>%1$s</strong> (%2$s). Pay with this QR instead."
 msgstr "No pudimos enviar el cobro al celular terminado en <strong>%1$s</strong> (%2$s). Paga con este QR."
 
 #. translators: %d: person number
-#: includes/class-wc-gateway-codi.php:378
+#: includes/class-wc-gateway-codi.php:420
 #, php-format
 msgid "QR for person %d"
 msgstr "QR de la persona %d"
 
 #. translators: %s: last 4 digits of the phone
-#: includes/class-wc-gateway-codi.php:381
+#: includes/class-wc-gateway-codi.php:423
 #, php-format
 msgid "Payment request sent to the phone ending in <strong>%s</strong>. Accept it in your banking app."
 msgstr "Cobro enviado al celular terminación <strong>%s</strong>. Acéptalo en la app de tu banco."
 
-#: includes/class-wc-gateway-codi.php:383
+#: includes/class-wc-gateway-codi.php:425
 #: assets/codi.js:22
 msgid "✓ Paid"
 msgstr "✓ Pagado"
 
-#: includes/class-wc-gateway-codi.php:383
+#: includes/class-wc-gateway-codi.php:425
 #: assets/codi.js:22
 msgid "Pending"
 msgstr "Pendiente"
 
-#: includes/class-wc-gateway-codi.php:389
+#: includes/class-wc-gateway-codi.php:430
+msgid "Change of plans? Split again"
+msgstr "¿Cambió el plan? Rehacer el reparto"
+
+#: includes/class-wc-gateway-codi.php:431
+msgid "Nobody has paid yet, so you can split again. Please ignore the earlier QR codes and requests; if one is paid anyway, the store will refund the difference."
+msgstr "Nadie ha pagado todavía, así que puedes rehacer el reparto. Ignoren los QR y cobros anteriores; si alguno se paga, la tienda devolverá la diferencia."
+
+#: includes/class-wc-gateway-codi.php:435
 msgid "CoDi QR code"
 msgstr "Código QR de CoDi"
 
-#: includes/class-wc-gateway-codi.php:392
+#: includes/class-wc-gateway-codi.php:438
 msgid "Open your banking app and look for <strong>CoDi</strong> or <strong>Pay with QR</strong>."
 msgstr "Abre la app de tu banco y busca <strong>CoDi</strong> o <strong>Pagar con QR</strong>."
 
-#: includes/class-wc-gateway-codi.php:393
+#: includes/class-wc-gateway-codi.php:439
 msgid "Scan this code and confirm the payment."
 msgstr "Escanea este código y confirma el pago."
 
-#: includes/class-wc-gateway-codi.php:394
+#: includes/class-wc-gateway-codi.php:440
 msgid "This page updates itself as soon as your payment arrives."
 msgstr "Esta página se actualiza sola en cuanto llegue tu pago."
 
-#: includes/class-wc-gateway-codi.php:396
+#: includes/class-wc-gateway-codi.php:442
 msgid "Waiting for your payment…"
 msgstr "Esperando tu pago…"
 
-#: includes/class-wc-gateway-codi.php:399
+#: includes/class-wc-gateway-codi.php:444
 msgid "Paying as a group? Split the bill"
 msgstr "¿Pagan entre varios? Divide la cuenta"
 
-#: includes/class-wc-gateway-codi.php:401
-msgid "How many people?"
-msgstr "¿Entre cuántas personas?"
-
-#: includes/class-wc-gateway-codi.php:408
-msgid "Each person pays"
-msgstr "A cada quien le toca"
-
-#: includes/class-wc-gateway-codi.php:409
-msgid "Optional: enter each person’s mobile number and the request goes straight to their banking app. Leave it empty to get a QR for that person."
-msgstr "Opcional: escribe el celular de cada persona y el cobro le llega directo a la app de su banco. Si lo dejas vacío, se genera un QR para esa persona."
-
-#: includes/class-wc-gateway-codi.php:411
-#: assets/codi.js:141
-#: assets/codi.js:146
-msgid "Split the payment"
-msgstr "Dividir el pago"
-
-#: includes/class-wc-gateway-codi.php:419
+#: includes/class-wc-gateway-codi.php:449
 msgid "Cancel this order? The QR codes will stop working."
 msgstr "¿Cancelar este pedido? Los códigos QR dejarán de funcionar."
 
-#: includes/class-wc-gateway-codi.php:419
+#: includes/class-wc-gateway-codi.php:449
 msgid "I don’t want to pay — cancel order"
 msgstr "No quiero pagar: cancelar pedido"
+
+#: includes/class-wc-gateway-codi.php:462
+msgid "How many people?"
+msgstr "¿Entre cuántas personas?"
+
+#: includes/class-wc-gateway-codi.php:469
+msgid "Each person pays"
+msgstr "A cada quien le toca"
+
+#: includes/class-wc-gateway-codi.php:470
+msgid "Optional: enter each person’s mobile number and the request goes straight to their banking app. Leave it empty to get a QR for that person."
+msgstr "Opcional: escribe el celular de cada persona y el cobro le llega directo a la app de su banco. Si lo dejas vacío, se genera un QR para esa persona."
+
+#: includes/class-wc-gateway-codi.php:472
+#: assets/codi.js:143
+#: assets/codi.js:148
+msgid "Split the payment"
+msgstr "Dividir el pago"
 
 #: assets/codi-blocks.js:13
 msgid "No fees · Confirmed in seconds · Paying as a group? You can split the bill."
@@ -358,64 +417,64 @@ msgstr "Sin comisiones · Confirmación en segundos · ¿Pagan entre varios? Pod
 msgid "%1$s of %2$s have paid · %3$s of %4$s"
 msgstr "%1$s de %2$s ya pagaron · %3$s de %4$s"
 
-#: assets/codi.js:46
+#: assets/codi.js:48
 msgid "Payment complete! Your order is confirmed."
 msgstr "¡Pago completo! Tu pedido está confirmado."
 
 #. translators: 1: amount received, 2: total amount
-#: assets/codi.js:50
+#: assets/codi.js:52
 #, js-format
 msgid "We received %1$s of %2$s. The rest is still pending."
 msgstr "Recibimos %1$s de %2$s. Falta el resto."
 
 #. translators: %s: remaining time as m:ss
-#: assets/codi.js:65
+#: assets/codi.js:67
 #, js-format
 msgid "Expires in %s"
 msgstr "Vence en %s"
 
-#: assets/codi.js:71
+#: assets/codi.js:73
 msgid "Your code expired."
 msgstr "Tu código venció."
 
-#: assets/codi.js:75
-#: assets/codi.js:88
+#: assets/codi.js:77
+#: assets/codi.js:90
 msgid "Generate a new QR"
 msgstr "Generar nuevo QR"
 
-#: assets/codi.js:78
+#: assets/codi.js:80
 msgid "Generating…"
 msgstr "Generando…"
 
-#: assets/codi.js:84
+#: assets/codi.js:86
 msgid "Could not generate a new QR."
 msgstr "No se pudo generar un nuevo QR."
 
 #. translators: %s: amount the last person pays
-#: assets/codi.js:108
+#: assets/codi.js:110
 #, js-format
 msgid "(the last person pays %s)"
 msgstr "(la última persona paga %s)"
 
 #. translators: %d: person number
-#: assets/codi.js:118
+#: assets/codi.js:120
 #, js-format
 msgid "Person %d: mobile (10 digits, optional)"
 msgstr "Persona %d: celular (10 dígitos, opcional)"
 
-#: assets/codi.js:120
+#: assets/codi.js:122
 #, js-format
 msgid "Mobile number for person %d"
 msgstr "Celular de la persona %d"
 
-#: assets/codi.js:132
+#: assets/codi.js:134
 msgid "Creating payment requests…"
 msgstr "Generando cobros…"
 
-#: assets/codi.js:139
+#: assets/codi.js:141
 msgid "Could not split the payment."
 msgstr "No se pudo dividir el pago."
 
-#: assets/codi.js:144
+#: assets/codi.js:146
 msgid "Connection error. Please try again."
 msgstr "Error de conexión. Intenta de nuevo."

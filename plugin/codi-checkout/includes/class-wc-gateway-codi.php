@@ -266,18 +266,29 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
     /** Split the order's charge into N parts (QR each, or a CoDi push to a phone). */
     public function split_order($order, $parts, $phones)
     {
-        if ($order->is_paid() || $order->get_meta('_codi_parts')) {
+        if ($order->is_paid() || !$order->has_status('pending')) {
             throw new Exception(__('This order can no longer be split.', 'codi-checkout'));
         }
+        $resplit = (bool) $order->get_meta('_codi_parts');
         $charge_id = $order->get_meta('_codi_charge_id');
-        $res = $this->api('POST', '/charges/' . rawurlencode($charge_id) . '/split', $this->store_options() + [
-            'parts' => (int) $parts,
-            'phones' => array_values($phones),
-        ]);
+        try {
+            $res = $this->api('POST', '/charges/' . rawurlencode($charge_id) . '/split', $this->store_options() + [
+                'parts' => (int) $parts,
+                'phones' => array_values($phones),
+            ]);
+        } catch (Exception $e) {
+            if (str_contains($e->getMessage(), 'can no longer be split')) {
+                throw new Exception(__('Someone already paid, so the split can no longer change.', 'codi-checkout'));
+            }
+            throw $e;
+        }
         $order->update_meta_data('_codi_parts', $res['parts']);
         $order->update_meta_data('_codi_expires_at', time() + $this->store_options()['expiresIn']);
-        /* translators: %d: number of people */
-        $order->add_order_note(sprintf(__('The customer split the payment into %d parts.', 'codi-checkout'), count($res['parts'])));
+        $order->add_order_note($resplit
+            /* translators: %d: number of people */
+            ? sprintf(__('The customer changed the split to %d parts. Earlier requests stay valid at the bank until they expire; if one is paid anyway, the extra amount will be flagged for refund here.', 'codi-checkout'), count($res['parts']))
+            /* translators: %d: number of people */
+            : sprintf(__('The customer split the payment into %d parts.', 'codi-checkout'), count($res['parts'])));
         $order->save();
         return $res['parts'];
     }
@@ -290,9 +301,9 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
     }
 
     /** Ask the backend for the charge status and complete the order when paid. */
-    public function sync_order($order)
+    public function sync_order($order, $check_paid = false)
     {
-        if ($order->is_paid()) {
+        if ($order->is_paid() && !$check_paid) {
             return ['status' => 'PAID'];
         }
         $charge_id = $order->get_meta('_codi_charge_id');
@@ -304,6 +315,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         } catch (Exception $e) {
             return ['status' => 'ERROR', 'message' => $e->getMessage()];
         }
+        $this->note_refunds($order, $charge['refunds'] ?? []);
         if ($charge['status'] === 'PAID') {
             // The browser poll and the cron sweep can race: re-read and complete only once.
             $fresh = wc_get_order($order->get_id());
@@ -325,6 +337,36 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
             'amount' => $charge['amount'],
             'parts' => array_map(fn($p) => ['part' => $p['part'], 'paid' => !empty($p['paid'])], $charge['parts'] ?? []),
         ];
+    }
+
+    /**
+     * The provider can't refund through its API, so when an order is over-paid (an old request
+     * paid after re-splitting, a share paid twice…) tell the store exactly what to send back.
+     */
+    private function note_refunds($order, $refunds)
+    {
+        $done = (int) $order->get_meta('_codi_refunds_noted');
+        if (count($refunds) <= $done) {
+            return;
+        }
+        foreach (array_slice($refunds, $done) as $r) {
+            $line = codi_checkout_refund_line($r);
+            /* translators: %s: amount, account and bank to refund */
+            $order->add_order_note(sprintf(__('⚠️ Over-payment received. Refund %s by SPEI from your bank.', 'codi-checkout'), $line));
+            if (function_exists('WC')) {
+                $mailer = WC()->mailer();
+                /* translators: %s: order number */
+                $subject = sprintf(__('Order #%s received more than its total: refund needed', 'codi-checkout'), $order->get_order_number());
+                $body = '<p>' . sprintf(
+                    /* translators: 1: order number, 2: amount, account and bank to refund */
+                    esc_html__('Order #%1$s was paid more than once (for example, someone paid an old QR after the bill was split again). Please refund %2$s by SPEI from your bank.', 'codi-checkout'),
+                    esc_html($order->get_order_number()), '<strong>' . esc_html($line) . '</strong>'
+                ) . '</p><p><a href="' . esc_url($order->get_edit_order_url()) . '">' . esc_html__('View order', 'codi-checkout') . '</a></p>';
+                $mailer->send(get_option('admin_email'), $subject, $mailer->wrap_message(__('Refund needed', 'codi-checkout'), $body));
+            }
+        }
+        $order->update_meta_data('_codi_refunds_noted', count($refunds));
+        $order->save();
     }
 
     public function thankyou_page($order_id)
@@ -384,6 +426,10 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                         </div>
                     <?php endforeach; ?>
                 </div>
+                <?php if (!array_filter($parts, fn($p) => !empty($p['paid']))) : ?>
+                    <?php $this->render_split_form(__('Change of plans? Split again', 'codi-checkout'),
+                        __('Nobody has paid yet, so you can split again. Please ignore the earlier QR codes and requests; if one is paid anyway, the store will refund the difference.', 'codi-checkout')); ?>
+                <?php endif; ?>
             <?php else : ?>
                 <?php if ($img) : ?>
                     <img class="codi-qr" alt="<?php esc_attr_e('CoDi QR code', 'codi-checkout'); ?>" src="data:image/png;base64,<?php echo esc_attr($img); ?>">
@@ -395,23 +441,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                 </ol>
                 <p class="codi-status" id="codi-status" aria-live="polite"><?php esc_html_e('Waiting for your payment…', 'codi-checkout'); ?></p>
 
-                <details class="codi-split" id="codi-split">
-                    <summary><?php esc_html_e('Paying as a group? Split the bill', 'codi-checkout'); ?></summary>
-                    <form id="codi-split-form">
-                        <label><?php esc_html_e('How many people?', 'codi-checkout'); ?>
-                            <select name="parts" id="codi-split-n">
-                                <?php for ($i = 2; $i <= $this->store_options()['maxParts']; $i++) : ?>
-                                    <option value="<?php echo $i; ?>"><?php echo $i; ?></option>
-                                <?php endfor; ?>
-                            </select>
-                        </label>
-                        <p class="codi-split-each"><?php esc_html_e('Each person pays', 'codi-checkout'); ?> <strong id="codi-split-each"></strong></p>
-                        <p class="codi-hint"><?php esc_html_e('Optional: enter each person’s mobile number and the request goes straight to their banking app. Leave it empty to get a QR for that person.', 'codi-checkout'); ?></p>
-                        <div id="codi-split-phones"></div>
-                        <button type="submit" class="button"><?php esc_html_e('Split the payment', 'codi-checkout'); ?></button>
-                        <p class="codi-error" id="codi-split-error" role="alert"></p>
-                    </form>
-                </details>
+                <?php $this->render_split_form(__('Paying as a group? Split the bill', 'codi-checkout')); ?>
             <?php endif; ?>
             <p class="codi-timer" id="codi-timer"></p>
             <?php if (!array_filter((array) $parts, fn($p) => !empty($p['paid']))) : ?>
@@ -419,6 +449,30 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                    onclick="return confirm(<?php echo esc_attr(wp_json_encode(__('Cancel this order? The QR codes will stop working.', 'codi-checkout'))); ?>)"><?php esc_html_e('I don’t want to pay — cancel order', 'codi-checkout'); ?></a></p>
             <?php endif; ?>
         </section>
+        <?php
+    }
+
+    private function render_split_form($title, $warning = '')
+    {
+        ?>
+        <details class="codi-split" id="codi-split">
+            <summary><?php echo esc_html($title); ?></summary>
+            <?php if ($warning) : ?><p class="codi-hint codi-resplit-warning"><?php echo esc_html($warning); ?></p><?php endif; ?>
+            <form id="codi-split-form">
+                <label><?php esc_html_e('How many people?', 'codi-checkout'); ?>
+                    <select name="parts" id="codi-split-n">
+                        <?php for ($i = 2; $i <= $this->store_options()['maxParts']; $i++) : ?>
+                            <option value="<?php echo $i; ?>"><?php echo $i; ?></option>
+                        <?php endfor; ?>
+                    </select>
+                </label>
+                <p class="codi-split-each"><?php esc_html_e('Each person pays', 'codi-checkout'); ?> <strong id="codi-split-each"></strong></p>
+                <p class="codi-hint"><?php esc_html_e('Optional: enter each person’s mobile number and the request goes straight to their banking app. Leave it empty to get a QR for that person.', 'codi-checkout'); ?></p>
+                <div id="codi-split-phones"></div>
+                <button type="submit" class="button"><?php esc_html_e('Split the payment', 'codi-checkout'); ?></button>
+                <p class="codi-error" id="codi-split-error" role="alert"></p>
+            </form>
+        </details>
         <?php
     }
 }

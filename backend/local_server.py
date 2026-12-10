@@ -5,6 +5,7 @@
 Store key: dev-store-key. Simulate a CoDi payment (signed like Pey would):
     curl -X POST localhost:8787/simulate/pay/<chargeId>            # pays the full amount
     curl -X POST localhost:8787/simulate/pay/<chargeId>?part=2     # pays one split part
+    curl -X POST "localhost:8787/simulate/pay/<chargeId>?ref=<qrRef>&amount=1"  # pays any QR, e.g. an old one
 """
 
 import base64
@@ -68,13 +69,16 @@ def signed(payload):
     return body, {"webhook-id": msg_id, "webhook-timestamp": ts, "webhook-signature": f"v1,{sig}"}
 
 
-def simulate_payment(charge_id, part):
+def simulate_payment(charge_id, part, ref=None, amount=None):
     item = handler.TABLE.get_item(Key={"pk": f"charge#{charge_id}"}).get("Item")
     if not item:
         return 404, {"error": "not found"}
     tx = "SIM" + uuid.uuid4().hex[:20].upper()
     parts = item.get("parts") or []
-    if part:
+    if ref:
+        payload = {"type": "codi.qr.payment_received", "amount": float(amount or 0), "codiQrId": ref,
+                   "transactionId": tx, "metadata": {}}
+    elif part:
         p = next((p for p in parts if str(p["part"]) == str(part)), None)
         if not p:
             return 404, {"error": "part not found"}
@@ -88,6 +92,8 @@ def simulate_payment(charge_id, part):
         payload = {"type": "codi.qr.payment_received", "amount": float(item["amount"] - item["paidTotal"]),
                    "codiQrId": item["qrRef"], "transactionId": tx, "metadata": {}}
     payload.update(datePaid=int(time.time()), apiKeyId="LOCAL")
+    # what a real Pey notification carries about the payer (fake account)
+    payload["metadata"].update(clabe="002180000000000000", bankCode="40002", trackingKey="SIM" + tx[-8:])
     body, headers = signed(payload)
     r = handler.handler({"requestContext": {"http": {"method": "POST"}}, "rawPath": "/webhooks/pey",
                          "headers": headers, "body": body}, None)
@@ -105,8 +111,9 @@ class Server(BaseHTTPRequestHandler):
     def _dispatch(self, method):
         url = urlparse(self.path)
         if method == "POST" and url.path.startswith("/simulate/pay/"):
-            part = parse_qs(url.query).get("part", [None])[0]
-            return self._send(*simulate_payment(url.path.rsplit("/", 1)[1], part))
+            q = parse_qs(url.query)
+            return self._send(*simulate_payment(url.path.rsplit("/", 1)[1], q.get("part", [None])[0],
+                                                q.get("ref", [None])[0], q.get("amount", [None])[0]))
         length = int(self.headers.get("Content-Length") or 0)
         event = {
             "requestContext": {"http": {"method": method}},
