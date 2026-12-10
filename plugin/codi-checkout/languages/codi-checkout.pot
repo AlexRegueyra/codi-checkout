@@ -383,3 +383,9 @@ msgstr ""
 #: assets/codi.js:142
 msgid "Connection error. Please try again."
 msgstr ""
+
+#. translators: 1: last 4 digits of the phone, 2: reason from the bank network
+#: includes/class-wc-gateway-codi.php
+#, php-format
+msgid "We could not send the request to the phone ending in <strong>%1$s</strong> (%2$s). Pay with this QR instead."
+msgstr ""

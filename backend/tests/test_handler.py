@@ -245,3 +245,47 @@ def test_provider_switch_is_config_only(h):
     h._params.clear()
     code, body = api(h, "GET", "/health", headers={"x-store-key": STORE_KEY})
     assert body["ok"] is False and "unknown provider" in body["error"]
+
+
+def test_split_rejected_phone_falls_back_to_qr(h, monkeypatch):
+    import providers.pey as pey
+    from providers import ProviderError
+    real = pey.PeyProvider._post
+
+    def picky(self, path, payload):
+        if path == "/codi/pn" and payload["phoneNumber"] == "5500000000":
+            raise ProviderError("Pey 400: ...", user_message="El teléfono no está registrado en Banxico.",
+                                rejected=True)
+        return real(self, path, payload)
+
+    monkeypatch.setattr(pey.PeyProvider, "_post", picky)
+    _, c = create(h, 100)
+    code, body = split(h, c["chargeId"], 2, ["5512345678", "5500000000"])
+    assert code == 201
+    ok, bad = body["parts"]
+    assert ok["kind"] == "push"
+    assert bad["kind"] == "qr" and bad["qrRef"] and bad["phoneLast4"] == "0000"
+    assert bad["pushError"] == "El teléfono no está registrado en Banxico."
+
+
+def test_provider_rejection_is_readable_400(h, monkeypatch):
+    import providers.pey as pey
+    from providers import ProviderError
+
+    def refuse(self, path, payload):
+        raise ProviderError("Pey 400: ...", user_message="Monto inválido.", rejected=True)
+
+    monkeypatch.setattr(pey.PeyProvider, "_post", refuse)
+    code, body = create(h, 100)
+    assert code == 400 and body["error"] == "Monto inválido."
+
+
+def test_provider_outage_is_502(h, monkeypatch):
+    import providers.pey as pey
+    from providers import ProviderError
+
+    def down(self, path, payload):
+        raise ProviderError("Pey unreachable: timeout")
+
+    monkeypatch.setattr(pey.PeyProvider, "_post", down)
+    assert create(h, 100)[0] == 502

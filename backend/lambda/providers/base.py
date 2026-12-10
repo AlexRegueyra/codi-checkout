@@ -10,7 +10,16 @@ from decimal import Decimal
 
 
 class ProviderError(RuntimeError):
-    """Upstream provider failure (surfaced to the store as HTTP 502)."""
+    """Upstream provider failure (surfaced to the store as HTTP 502).
+
+    rejected=True means the provider refused the request itself (bad phone, bad amount…),
+    and user_message is its human-readable reason, safe to show to the customer.
+    """
+
+    def __init__(self, message, user_message=None, rejected=False):
+        super().__init__(message)
+        self.user_message = user_message
+        self.rejected = rejected
 
 
 @dataclass

@@ -26,3 +26,5 @@
 .codi-part.is-paid .codi-part-state { color: #16a34a; }
 .codi-part.is-paid .codi-qr-sm { opacity: .25; }
 .codi-renew { margin-left: .5rem; }
+
+.codi-push-error { font-size: .85em; color: #8a4b00; background: #fff4e0; border-radius: 8px; padding: .5em .7em; margin: .4em 0; }

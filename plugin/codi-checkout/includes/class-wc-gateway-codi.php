@@ -328,6 +328,9 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                         <div class="codi-part<?php echo !empty($p['paid']) ? ' is-paid' : ''; ?>" data-part="<?php echo esc_attr($p['part']); ?>">
                             <p class="codi-part-title"><?php /* translators: %d: person number */ echo esc_html(sprintf(__('Person %d', 'codi-checkout'), $p['part'])); ?></p>
                             <p class="codi-part-amount">$<?php echo esc_html(number_format((float) $p['amount'], 2)); ?></p>
+                            <?php if (!empty($p['pushError'])) : ?>
+                                <p class="codi-push-error">⚠️ <?php /* translators: 1: last 4 digits of the phone, 2: reason from the bank network */ echo wp_kses(sprintf(__('We could not send the request to the phone ending in <strong>%1$s</strong> (%2$s). Pay with this QR instead.', 'codi-checkout'), esc_html($p['phoneLast4'] ?? ''), esc_html($p['pushError'])), ['strong' => []]); ?></p>
+                            <?php endif; ?>
                             <?php if ($p['kind'] === 'qr' && !empty($p['qrImage'])) : ?>
                                 <img class="codi-qr codi-qr-sm" alt="<?php /* translators: %d: person number */ echo esc_attr(sprintf(__('QR for person %d', 'codi-checkout'), $p['part'])); ?>"
                                      src="data:image/png;base64,<?php echo esc_attr($p['qrImage']); ?>">

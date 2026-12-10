@@ -39,7 +39,13 @@ class PeyProvider(PaymentProvider):
             with urllib.request.urlopen(req, timeout=15) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
-            raise ProviderError(f"Pey {e.code}: {e.read().decode(errors='replace')[:500]}") from None
+            raw = e.read().decode(errors="replace")[:500]
+            try:
+                msg = (json.loads(raw).get("error") or {}).get("message")
+            except (ValueError, AttributeError):
+                msg = None
+            raise ProviderError(f"Pey {e.code}: {raw}", user_message=msg,
+                                rejected=400 <= e.code < 500 and e.code not in (401, 403, 429)) from None
         except urllib.error.URLError as e:
             raise ProviderError(f"Pey unreachable: {e.reason}") from None
 

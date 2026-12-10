@@ -230,10 +230,20 @@ def split_charge(event, charge_id):
         meta = {"chargeId": charge_id, "part": i}
         part = {"part": i, "amount": amount, "paid": False}
         if phone:
-            push = p.create_push(amount, phone, concept, expires_in, meta, account)
-            part.update(kind="push", phoneLast4=phone[-4:], pushRef=push["ref"])
-            link_ref(p.name, push["ref"], charge_id, i)
-        else:
+            try:
+                push = p.create_push(amount, phone, concept, expires_in, meta, account)
+                part.update(kind="push", phoneLast4=phone[-4:], pushRef=push["ref"])
+                link_ref(p.name, push["ref"], charge_id, i)
+            except ProviderError as e:
+                if not e.rejected:
+                    raise
+                # The provider refused this phone (e.g. not registered in CoDi). Don't fail the
+                # whole split (other people may already have a request): give this person a QR.
+                print(json.dumps({"split": "push_rejected", "chargeId": charge_id, "part": i,
+                                  "reason": e.user_message}))
+                part.update(pushError=e.user_message or "phone rejected", phoneLast4=phone[-4:])
+                phone = ""
+        if not phone:
             qr = p.create_qr(amount, concept, expires_in, meta, account)
             part.update(kind="qr", qrRef=qr["ref"], qrImage=qr.get("qrImage") or "")
             link_ref(p.name, qr["ref"], charge_id, i)
@@ -332,4 +342,6 @@ def handler(event, _context):
         return resp(404, {"error": "route not found"})
     except ProviderError as e:
         print(f"provider error: {e}")
+        if e.rejected and e.user_message:
+            return resp(400, {"error": e.user_message})
         return resp(502, {"error": str(e)})
