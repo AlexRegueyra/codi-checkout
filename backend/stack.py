@@ -48,5 +48,6 @@ class CodiCheckoutStack(Stack):
         ]:
             api.add_routes(path=path, methods=[method], integration=integration)
 
+        self.api_url = api.api_endpoint
         CfnOutput(self, "ApiUrl", value=api.api_endpoint)
         CfnOutput(self, "PeyWebhookUrl", value=f"{api.api_endpoint}/webhooks/pey")  # /webhooks/<provider>

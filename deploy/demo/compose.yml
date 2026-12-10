@@ -1,0 +1,65 @@
+# Public demo store (EC2). Same service names as the dev compose so scripts/setup-store.sh works.
+services:
+  db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+      MARIADB_DATABASE: wp
+      MARIADB_USER: wp
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+    volumes: [db:/var/lib/mysql]
+
+  wordpress:
+    image: wordpress:php8.3-apache
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wp
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
+      WORDPRESS_DB_NAME: wp
+      WORDPRESS_CONFIG_EXTRA: |
+        if (($$_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https') { $$_SERVER['HTTPS'] = 'on'; }
+        define('DISALLOW_FILE_EDIT', true);
+    volumes:
+      - wp:/var/www/html
+      - ../../plugin/codi-checkout:/var/www/html/wp-content/plugins/codi-checkout
+      - ../../dev/mu-plugins:/var/www/html/wp-content/mu-plugins
+
+  mailpit:
+    image: axllent/mailpit
+    restart: unless-stopped
+    environment:
+      MP_WEBROOT: correos
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [wordpress, mailpit]
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_HOST: ${SITE_HOST}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+  cli:
+    image: wordpress:cli-php8.3
+    user: "33:33"
+    depends_on: [db, wordpress]
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wp
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
+      WORDPRESS_DB_NAME: wp
+    volumes:
+      - wp:/var/www/html
+      - ../../plugin/codi-checkout:/var/www/html/wp-content/plugins/codi-checkout
+      - ../../dev/mu-plugins:/var/www/html/wp-content/mu-plugins
+    profiles: [tools]
+
+volumes:
+  db:
+  wp:
+  caddy:

@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Creates a demo WooCommerce store at http://localhost:8080 (admin / admin).
+# Creates a demo WooCommerce store. Defaults: http://localhost:8080 (admin / admin).
+# Public demo: SITE_URL=https://… ADMIN_PASS=… DB_PASSWORD=… COMPOSE_FILE=deploy/demo/compose.yml
 set -euo pipefail
 cd "$(dirname "$0")/.."
+SITE_URL="${SITE_URL:-http://localhost:8080}"
+ADMIN_PASS="${ADMIN_PASS:-admin}"
+DB_PASSWORD="${DB_PASSWORD:-wp}"
+SERVICES="${SERVICES:-db wordpress mailpit}"
 
-docker compose up -d db wordpress mailpit
+docker compose up -d $SERVICES
 wp() { docker compose run --rm --entrypoint php cli -d memory_limit=1G /usr/local/bin/wp "$@"; }
 
 echo "Esperando a WordPress..."
-until docker compose exec -T db mariadb-admin ping -uwp -pwp --silent >/dev/null 2>&1 && docker compose exec -T wordpress test -f wp-config.php; do sleep 3; done
+until docker compose exec -T db mariadb-admin ping -uwp -p"$DB_PASSWORD" --silent >/dev/null 2>&1 && docker compose exec -T wordpress test -f wp-config.php; do sleep 3; done
 
 wp core is-installed 2>/dev/null || wp core install \
-  --url=http://localhost:8080 --title="Tienda Demo CoDi" \
-  --admin_user=admin --admin_password=admin --admin_email=admin@example.com --skip-email
+  --url="$SITE_URL" --title="Tienda Demo CoDi" \
+  --admin_user=admin --admin_password="$ADMIN_PASS" --admin_email=admin@example.com --skip-email
 
 wp language core install es_MX --activate || true
 wp plugin install woocommerce --activate
@@ -50,5 +55,5 @@ foreach (["shop" => "Tienda", "cart" => "Carrito", "checkout" => "Pagar", "myacc
 foreach ([["sample-page", "page"], ["hello-world", "post"]] as [$slug, $type])
   if ($p = get_page_by_path($slug, OBJECT, $type)) wp_delete_post($p->ID, true);'
 
-echo "Correos de la tienda: http://localhost:8025"
-echo "Listo: http://localhost:8080  (admin: http://localhost:8080/wp-admin  usuario admin / admin)"
+echo "Correos de la tienda: ${MAIL_URL:-http://localhost:8025}"
+echo "Listo: $SITE_URL  (admin: $SITE_URL/wp-admin)"

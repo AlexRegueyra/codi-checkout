@@ -1,0 +1,9 @@
+{$SITE_HOST} {
+	encode gzip
+	handle /correos* {
+		reverse_proxy mailpit:8025
+	}
+	handle {
+		reverse_proxy wordpress:80
+	}
+}
