@@ -5,7 +5,7 @@ $catalog = [
   ['Playera CoDi sin comisiones', 'playera', '299', '', false, 'Playera 100% algodón. Porque cobrar no debería costar.'],
   ['Stickers para devs', 'stickers', '49', '', false, 'Paquete de 10 stickers de vinil para tu laptop.'],
   ['Guía PDF: Cobra sin comisiones', 'guia', '99', '0.01', true, 'Producto digital: te llega por correo en cuanto se confirma tu pago con CoDi.'],
-  ['Pizza para compartir', 'pizza', '320', '0.02', false, 'Pizza familiar. Ideal para probar "¿Pagan entre varios?": divide la cuenta y que cada quien pague su parte.'],
+  ['Pizza para compartir', 'pizza', '320', '2', false, 'Pizza familiar. Ideal para probar "¿Pagan entre varios?": divide la cuenta y que cada quien pague su parte.'],
 ];
 require_once ABSPATH . 'wp-admin/includes/media.php';
 require_once ABSPATH . 'wp-admin/includes/file.php';
