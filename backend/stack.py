@@ -18,6 +18,7 @@ class CodiCheckoutStack(Stack):
             partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
             removal_policy=RemovalPolicy.DESTROY,  # hackathon project: `cdk destroy` cleans everything
+            time_to_live_attribute="ttl",  # per-phone push counters expire by themselves
         )
 
         fn = _lambda.Function(
@@ -38,6 +39,11 @@ class CodiCheckoutStack(Stack):
         ))
 
         api = apigw.HttpApi(self, "HttpApi", api_name="codi-checkout")
+        # Rate limit for the whole API: far above what real stores need (a payment page polls every
+        # few seconds), low enough that a script can't run up Lambda, DynamoDB or provider calls.
+        stage = api.default_stage.node.default_child
+        stage.default_route_settings = apigw.CfnStage.RouteSettingsProperty(
+            throttling_rate_limit=25, throttling_burst_limit=50)
         integration = integrations.HttpLambdaIntegration("ApiIntegration", fn)
         for method, path in [
             (apigw.HttpMethod.POST, "/charges"),

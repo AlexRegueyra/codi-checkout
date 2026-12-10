@@ -369,3 +369,33 @@ def test_renew_turns_expired_push_into_qr(h):
     _, body = api(h, "POST", f"/charges/{c['chargeId']}/renew-parts", {}, {"x-store-key": STORE_KEY})
     assert body["parts"][0]["kind"] == "qr" and body["parts"][0]["pushExpired"]
     assert "pushRef" not in body["parts"][0]
+
+
+def test_split_rounds_are_limited(h):
+    _, c = create(h, 100)
+    for _ in range(h.MAX_SPLIT_ROUNDS):
+        assert split(h, c["chargeId"], 2)[0] == 201
+    calls = len(h.pey_calls)
+    code, body = split(h, c["chargeId"], 2)
+    assert code == 429 and body["error"] == "too many splits"
+    assert len(h.pey_calls) == calls  # nothing sent to the provider
+
+
+def test_pushes_to_one_phone_are_limited(h):
+    phone = "5512345678"
+    for n in range(h.PUSHES_PER_PHONE_PER_HOUR):
+        _, c = create(h, 100)
+        _, body = split(h, c["chargeId"], 2, [phone, ""])
+        assert body["parts"][0]["kind"] == "push"
+    _, c = create(h, 100)
+    pushes = sum(1 for path, _ in h.pey_calls if path == "/codi/pn")
+    code, body = split(h, c["chargeId"], 2, [phone, ""])
+    assert code == 201
+    first = body["parts"][0]
+    assert first["kind"] == "qr" and first["pushError"] == h.PUSH_LIMITED_MESSAGE and first["phoneLast4"] == "5678"
+    assert sum(1 for path, _ in h.pey_calls if path == "/codi/pn") == pushes  # no new push
+    # another number is not affected, and the phone is never stored in clear
+    _, c = create(h, 100)
+    assert split(h, c["chargeId"], 2, ["5587654321", ""])[1]["parts"][0]["kind"] == "push"
+    items = boto3.resource("dynamodb").Table("charges").scan()["Items"]
+    assert not any(phone in json.dumps(i, default=str) for i in items)

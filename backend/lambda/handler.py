@@ -17,6 +17,7 @@ from the plugin settings with every request.
 """
 
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -36,6 +37,11 @@ PARAM_PREFIX = os.environ.get("PARAM_PREFIX", "/codi-checkout")
 DEFAULT_EXPIRATION = 900  # 15 min
 MAX_EXPIRATION = 3600
 MAX_PARTS = 10
+# Abuse limits: splitting can send CoDi payment requests to any phone number, so a store's
+# customer must not be able to use it to flood someone's bank app.
+MAX_SPLIT_ROUNDS = 3          # first split + 2 changes of plan per charge
+PUSHES_PER_PHONE_PER_HOUR = 3  # across all charges; beyond this the person gets a QR instead
+PUSH_LIMITED_MESSAGE = "Este celular ya recibió varias solicitudes de cobro en la última hora; esta parte se paga con QR."
 
 _params = {}
 PARAM_TTL = 300  # seconds: config changes in SSM apply within 5 minutes, no redeploy
@@ -198,6 +204,24 @@ def split_amounts(total, n):
     return [Decimal(c) / 100 for c in parts]
 
 
+def allow_push(phone):
+    """Count a push to this phone in the current hour; False once the hourly limit is reached.
+    The number is stored only as a keyed hash (HMAC with the store key), never in clear."""
+    hour = int(time.time() // 3600)
+    digest = hmac.new(secret("store-key").encode(), phone.encode(), hashlib.sha256).hexdigest()
+    try:
+        TABLE.update_item(
+            Key={"pk": f"pushlimit#{digest}#{hour}"},
+            UpdateExpression="ADD sent :one SET #ttl = :ttl",
+            ConditionExpression="attribute_not_exists(sent) OR sent < :max",
+            ExpressionAttributeNames={"#ttl": "ttl"},
+            ExpressionAttributeValues={":one": 1, ":max": PUSHES_PER_PHONE_PER_HOUR, ":ttl": (hour + 2) * 3600},
+        )
+        return True
+    except TABLE.meta.client.exceptions.ConditionalCheckFailedException:
+        return False
+
+
 def split_charge(event, charge_id):
     if not store_authorized(event):
         return resp(401, {"error": "unauthorized"})
@@ -210,6 +234,8 @@ def split_charge(event, charge_id):
     if item["status"] != "PENDING" or item["paidTotal"] > 0:
         return resp(409, {"error": "this charge can no longer be split"})
     round_ = int(item.get("splitRound", 0)) + 1
+    if round_ > MAX_SPLIT_ROUNDS:
+        return resp(429, {"error": "too many splits"})
 
     data = json.loads(raw_body(event) or "{}")
     opts = store_options(data)
@@ -236,6 +262,10 @@ def split_charge(event, charge_id):
         concept = f"Pedido {item['orderId']} parte {i}/{n}"[:40]
         meta = {"chargeId": charge_id, "part": i, "round": round_}
         part = {"part": i, "amount": amount, "paid": False}
+        if phone and not allow_push(phone):
+            print(json.dumps({"split": "push_limited", "chargeId": charge_id, "part": i}))
+            part.update(pushError=PUSH_LIMITED_MESSAGE, phoneLast4=phone[-4:])
+            phone = ""
         if phone:
             try:
                 push = p.create_push(amount, phone, concept, expires_in, meta, account)

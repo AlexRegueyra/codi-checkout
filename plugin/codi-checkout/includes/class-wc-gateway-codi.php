@@ -289,6 +289,9 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                 'phones' => array_values($phones),
             ]);
         } catch (Exception $e) {
+            if (str_contains($e->getMessage(), 'too many splits')) {
+                throw new Exception(esc_html__('The bill was already split several times. Pay with the current codes, or contact the store.', 'codi-checkout'));
+            }
             if (str_contains($e->getMessage(), 'can no longer be split')) {
                 throw new Exception(esc_html__('Someone already paid, so the split can no longer change.', 'codi-checkout'));
             }

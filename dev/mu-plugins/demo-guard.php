@@ -60,3 +60,38 @@ add_filter('map_meta_cap', function ($caps, $cap, $user_id, $args) {
     }
     return $caps;
 }, 10, 4);
+
+// The demo's mailbox (/correos/) is public so the jury can see the emails: say so at checkout.
+$codi_demo_mail_notice = function () {
+    return '<div class="wc-block-components-notice-banner is-info" role="note" style="margin-bottom:1.5em">'
+        . '<div class="wc-block-components-notice-banner__content"><strong>Demo pública:</strong> '
+        . 'usa un correo inventado (por ejemplo, ana@ejemplo.com). Los correos de esta tienda se pueden ver en '
+        . '<a href="' . esc_url(home_url('/correos/')) . '" target="_blank" rel="noopener">/correos/</a>.</div></div>';
+};
+add_filter('render_block_woocommerce/checkout', function ($html) use ($codi_demo_mail_notice) {
+    return $codi_demo_mail_notice() . $html;
+});
+add_action('woocommerce_before_checkout_form', function () use ($codi_demo_mail_notice) {
+    echo $codi_demo_mail_notice(); // phpcs:ignore WordPress.Security.EscapeOutput -- static markup, URL escaped
+}, 5);
+
+// Basic hardening for a public site: no XML-RPC (password guessing), and visitors can't list
+// the site's users (REST API, ?author=N, sitemap).
+add_filter('xmlrpc_enabled', '__return_false');
+add_filter('rest_endpoints', function ($endpoints) {
+    if (!is_user_logged_in()) {
+        foreach (array_keys($endpoints) as $route) {
+            if (str_starts_with($route, '/wp/v2/users')) {
+                unset($endpoints[$route]);
+            }
+        }
+    }
+    return $endpoints;
+});
+add_action('template_redirect', function () {
+    if (is_author() && !is_user_logged_in()) {
+        wp_safe_redirect(home_url('/'), 301);
+        exit;
+    }
+});
+add_filter('wp_sitemaps_add_provider', fn($provider, $name) => $name === 'users' ? false : $provider, 10, 2);

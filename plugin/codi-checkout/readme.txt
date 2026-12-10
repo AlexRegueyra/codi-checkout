@@ -4,7 +4,7 @@ Tags: codi, payments, mexico, qr, split payments
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.6.0
+Stable tag: 0.6.1
 License: MIT
 License URI: https://opensource.org/licenses/MIT
 
@@ -58,6 +58,10 @@ The payment is confirmed by webhook and by a periodic check, so the order is upd
 CoDi has no automatic refunds through the provider. When money must be returned, the order shows the amount and the payer's account so the store can send a transfer.
 
 == Changelog ==
+
+= 0.6.1 =
+* Anti-abuse: a bill can be split at most 3 times, and each phone number gets at most 3 payment requests per hour (then that person pays with a QR). Phone numbers are never stored in clear.
+* Clear message when the split limit is reached.
 
 = 0.6.0 =
 * Passes the official Plugin Check: escaped output, translator comments, sanitized input.
