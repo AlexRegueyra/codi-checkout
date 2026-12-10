@@ -1,7 +1,9 @@
 {$SITE_HOST} {
 	encode gzip
 	# XML-RPC is only used for password guessing on this site
-	respond /xmlrpc.php 403
+	handle /xmlrpc.php {
+		respond 403
+	}
 	handle /correos* {
 		reverse_proxy mailpit:8025
 	}
