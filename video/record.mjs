@@ -22,7 +22,7 @@ const cuts = [];
 const log = (...a) => console.log(new Date().toLocaleTimeString(), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const browser = await chromium.launch({ headless: false, args: [`--window-size=${W},${H + 90}`] });
+const browser = await chromium.launch({ headless: !process.env.HEADED }); // headless: the window manager can't resize it
 const context = await browser.newContext({
   viewport: { width: W, height: H }, locale: 'es-MX',
   recordVideo: { dir: 'out', size: { width: W, height: H } },
@@ -101,6 +101,16 @@ async function waitFor(label, fn, { keepStart = 3, keepEnd = 3, timeout = 15 * 6
   log('✅', label, `(${Math.round(end - start)}s)`);
 }
 
+// Real run: open the same payment page in the person's own browser so they can scan the QR.
+function showToUser() {
+  if (DRY) return;
+  log('👉 Abriendo la página de pago en tu navegador para que escanees:', page.url());
+  execSync(`xdg-open "${page.url()}" >/dev/null 2>&1 &`);
+}
+const PHONE_FILE = process.env.PHONE_FILE || `${process.env.HOME}/codi-phone.txt`;
+const realPhone = () => fs.readFileSync(PHONE_FILE, 'utf8').replace(/\D/g, '');
+if (!DRY && realPhone().length !== 10) throw new Error(`Pon tu celular (10 dígitos) en ${PHONE_FILE}`);
+
 function orderIdFromUrl() {
   const m = page.url().match(/order-received[=/](\d+)/);
   return m && m[1];
@@ -150,6 +160,7 @@ try {
   const guia = await buy('Guía PDF');
   await page.locator('.codi-qr').first().scrollIntoViewIfNeeded();
   await scene('04');                                  // scan the QR (real payment)
+  showToUser();
   await waitFor('pago de la Guía', async (timeout) => {
     if (DRY) { await sleep(4000); simulate(guia); }
     await paidText.waitFor({ timeout });
@@ -173,22 +184,13 @@ try {
   await sleep(600);
   await scene('08');                                  // one phone, one QR
   const phone = page.locator('#codi-split-phones input').first();
-  if (DRY) {
-    await phone.pressSequentially('5512345678', { delay: 80 });
-  } else {
-    await waitFor('que escribas tu celular en Persona 1', async (timeout) => {
-      await phone.click();
-      await page.waitForFunction(() => {
-        const i = document.querySelector('#codi-split-phones input');
-        return i && i.value.replace(/\D/g, '').length === 10;
-      }, null, { timeout, polling: 300 });
-    }, { keepStart: 1, keepEnd: 2 });
-  }
+  await phone.pressSequentially(DRY ? '5512345678' : realPhone(), { delay: 80 }); // blurred on screen
   await sleep(600);
   await click(page.getByRole('button', { name: /dividir el pago/i }).first());
   await page.waitForSelector('.codi-parts', { timeout: 60_000 });
   await page.locator('.codi-parts').scrollIntoViewIfNeeded();
   await scene('09');                                  // each pays their share
+  showToUser();
   await waitFor('los dos pagos de la pizza', async (timeout) => {
     if (DRY) { await sleep(3000); simulate(pizza, '?part=1'); }
     await page.locator('.codi-part.is-paid').first().waitFor({ timeout });
