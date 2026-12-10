@@ -1,8 +1,25 @@
 # CoDi Checkout para WooCommerce
 
-Plugin de WordPress que permite a cualquier tienda WooCommerce **cobrar con CoDi** (el sistema de cobros digitales de Banxico) usando la [API de Pey](https://docs.pey.mx). El cliente escanea un QR con la app de su banco y el pedido se confirma solo en segundos. **Sin comisiones de tarjeta.**
+Plugin de WordPress que permite a cualquier tienda WooCommerce **cobrar con CoDi** (el sistema de cobros digitales de Banxico) usando la [API de Pey](https://docs.pey.mx). El cliente escanea un QR con la app de su banco y el pedido se confirma solo en segundos. **Sin comisiones de tarjeta.** Y si van a pagar entre varios, cada quien paga su parte.
+
+<p align="center">
+  <a href="https://youtu.be/ciZd41MTdFc"><img src="docs/img/video.png" alt="Ver el video de la demo (2:20)" width="720"></a>
+</p>
+
+<p align="center">
+  <a href="https://youtu.be/ciZd41MTdFc"><img src="https://img.shields.io/badge/▶_Ver_video-2:20-red?style=for-the-badge" alt="Ver video"></a>
+  <a href="https://codi-demo-18-224-99-9.sslip.io"><img src="https://img.shields.io/badge/Probar_la_demo-tienda_en_vivo-0f766e?style=for-the-badge" alt="Probar la demo"></a>
+  <a href="https://github.com/AlexRegueyra/codi-checkout/releases/latest/download/codi-checkout.zip"><img src="https://img.shields.io/badge/Descargar_plugin-.zip-21759b?style=for-the-badge&logo=wordpress" alt="Descargar plugin"></a>
+</p>
 
 > Construido para el **[Hackatón México 2026](https://pey.build)** · Participa en el **premio general** y en el **Bounty de WordPress** (WordPress + AWS CDK + Lambda en Python + DynamoDB) · Hecho con la [API de Pey](https://docs.pey.mx).
+
+| El cliente paga con su banco | Pagar entre varios |
+| :---: | :---: |
+| <img src="docs/img/qr.png" alt="Página de pago con el QR de CoDi" width="360"> | <img src="docs/img/pagar-entre-varios.png" alt="Cuenta dividida: una persona pagó con cobro al celular y otra con QR" width="360"> |
+| Escanea el QR y el pedido se confirma solo. | Una persona recibe el cobro en su celular y otra paga con su QR. |
+
+<p align="center"><img src="docs/img/pedido-admin.png" alt="Recuadro CoDi en el pedido: estado, partes y transacciones" width="860"><br><em>En el panel, cada pedido muestra el cobro en vivo: quién pagó, cuánto y con qué transacción.</em></p>
 
 ## Qué hace
 
@@ -19,7 +36,9 @@ Plugin de WordPress que permite a cualquier tienda WooCommerce **cobrar con CoDi
 - **Panel de administración**: botón **Probar conexión**, aviso si falta configurar algo y un recuadro **CoDi** en cada pedido con el estado del cobro en vivo (pagado, parcial, partes y transacciones).
 - **Multiidioma**: los textos están en inglés y se incluyen traducciones al español (`es_MX`, `es_ES`), así que el plugin sigue el idioma de la tienda. Para agregar otro idioma basta con traducir `languages/codi-checkout.pot`.
 
-> ✅ **Probado con un pago real**: $0.01 pagado desde la app de Banamex con el QR. El webhook de Pey llegó firmado y el pedido se confirmó solo.
+> ✅ **Probado con pagos reales**: con QR desde Banamex y BanCoppel, y una cuenta dividida pagada con cobro al celular + QR (es lo que se ve en el video). Los webhooks de Pey llegaron firmados y los pedidos se confirmaron solos.
+>
+> ✅ **Pasa la revisión oficial de WordPress** ([Plugin Check](https://wordpress.org/plugins/plugin-check/)) sin errores.
 
 ## Arquitectura
 
