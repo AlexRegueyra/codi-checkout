@@ -51,7 +51,12 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
             'store_key' => [
                 'title' => __('Store key', 'codi-checkout'),
                 'type' => 'password',
-                'description' => __('The value stored in /codi-checkout/store-key.', 'codi-checkout'),
+                // Kept apart from these settings and never sent back to the browser: see codi_checkout_store_key().
+                'description' => codi_checkout_store_key() !== ''
+                    ? __('Saved. It is never shown again; leave this empty to keep it, or type a new one to replace it.', 'codi-checkout')
+                    : __('The value stored in /codi-checkout/store-key.', 'codi-checkout'),
+                'placeholder' => codi_checkout_store_key() !== '' ? '••••••••••••' : '',
+                'custom_attributes' => ['autocomplete' => 'new-password'],
             ],
             'test_connection' => [
                 'title' => __('Connection', 'codi-checkout'),
@@ -88,7 +93,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         return parent::is_available()
             && get_woocommerce_currency() === 'MXN'
             && $this->get_option('backend_url')
-            && $this->get_option('store_key');
+            && codi_checkout_store_key() !== '';
     }
 
     /** Per-store options sent with every request; the backend clamps them to safe ranges. */
@@ -133,7 +138,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
     /** Calls the backend health check. Returns [ok, message]. */
     public function test_connection()
     {
-        if (!$this->get_option('backend_url') || !$this->get_option('store_key')) {
+        if (!$this->get_option('backend_url') || codi_checkout_store_key() === '') {
             return [false, __('Fill in the backend URL and the store key, then save.', 'codi-checkout')];
         }
         try {
@@ -156,7 +161,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
             'method' => $method,
             'timeout' => 25,
             'headers' => [
-                'x-store-key' => $this->get_option('store_key'),
+                'x-store-key' => codi_checkout_store_key(),
                 'Content-Type' => 'application/json',
             ],
         ];
@@ -165,14 +170,26 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         }
         $res = wp_remote_request(untrailingslashit($this->get_option('backend_url')) . $path, $args);
         if (is_wp_error($res)) {
-            throw new Exception(esc_html($res->get_error_message()));
+            throw new Exception(esc_html($this->connection_error($res->get_error_message())));
         }
         $code = wp_remote_retrieve_response_code($res);
         $data = json_decode(wp_remote_retrieve_body($res), true);
         if ($code >= 300) {
-            throw new Exception(esc_html($data['error'] ?? "HTTP $code"));
+            $error = $data['error'] ?? "HTTP $code";
+            // 4xx explain what the customer can fix (e.g. a phone without CoDi); the rest is internal.
+            $internal = $code >= 500 || in_array($code, [401, 403], true);
+            throw new Exception(esc_html($internal ? $this->connection_error($error) : $error));
         }
         return $data;
+    }
+
+    /** Technical errors (they can include the backend address) go to the log and to the store's staff only. */
+    private function connection_error($detail)
+    {
+        wc_get_logger()->error($detail, ['source' => 'codi-checkout']);
+        return current_user_can('manage_woocommerce')
+            ? $detail
+            : __('We could not reach the payment service. Please try again in a moment.', 'codi-checkout');
     }
 
     public function process_payment($order_id)

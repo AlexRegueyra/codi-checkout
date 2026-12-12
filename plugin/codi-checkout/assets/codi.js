@@ -154,7 +154,7 @@
   }
 
   // Remember this pending payment so every store page can link back to it (see wp_footer bar).
-  var cookie = 'codi_pending=' + cfg.orderId + '.' + cfg.key + '; path=/; SameSite=Lax; max-age=';
+  var cookie = 'codi_pending=' + cfg.orderId + '.' + cfg.key + '; path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '') + '; max-age=';
   document.cookie = cookie + 86400;
   var cancelLink = document.querySelector('#codi-cancel a');
   if (cancelLink) cancelLink.addEventListener('click', function () { document.cookie = cookie + 0; });

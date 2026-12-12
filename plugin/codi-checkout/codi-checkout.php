@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CoDi Checkout for WooCommerce
  * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
- * Version: 0.6.1
+ * Version: 0.6.2
  * Requires at least: 6.4
  * Requires PHP: 8.0
  * License: MIT
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
-define('CODI_CHECKOUT_VERSION', '0.6.1');
+define('CODI_CHECKOUT_VERSION', '0.6.2');
 
 add_action('init', function () {
     // Bundled translations (the plugin is not hosted on WordPress.org, so WordPress won't fetch them).
@@ -63,6 +63,38 @@ function codi_checkout_error_text(Exception $e): string
 {
     return wp_specialchars_decode($e->getMessage(), ENT_QUOTES);
 }
+
+/**
+ * The store key authorizes charges, so it lives in its own option: WooCommerce prints gateway
+ * settings in the settings page and returns them from its REST API to any shop manager.
+ */
+function codi_checkout_store_key(): string
+{
+    $key = (string) get_option('codi_checkout_store_key', '');
+    if ($key === '') { // saved by a version before 0.6.2 and not moved yet
+        $settings = get_option('woocommerce_codi_settings', []);
+        $key = (string) ($settings['store_key'] ?? '');
+    }
+    return $key;
+}
+
+// However the settings are saved (form, REST API, WP-CLI), take the key out. Empty means "keep it".
+// Late priority: filters that reject the change run first.
+add_filter('pre_update_option_woocommerce_codi_settings', function ($settings) {
+    if (is_array($settings) && !empty($settings['store_key'])) {
+        update_option('codi_checkout_store_key', trim((string) $settings['store_key']), false);
+        $settings['store_key'] = '';
+    }
+    return $settings;
+}, 99);
+
+// Upgrade from versions that kept the key inside the settings.
+add_action('init', function () {
+    $settings = get_option('woocommerce_codi_settings', []);
+    if (!empty($settings['store_key'])) {
+        update_option('woocommerce_codi_settings', $settings);
+    }
+});
 
 // Status polling from the thank-you page (works for guests too).
 // phpcs:disable WordPress.Security.NonceVerification -- public endpoint for the customer's payment page
@@ -213,31 +245,122 @@ function codi_checkout_refund_line($r)
 // The payment page link (it carries the secret order key) must keep working while the order is
 // unpaid: it's what we email to the customer and what friends open to pay their share. WooCommerce
 // would otherwise ask for the billing email once the visit isn't in the buyer's session.
+// Whoever is not the buyer only gets the payment itself: see codi_checkout_hide_buyer_data().
 add_filter('woocommerce_order_email_verification_required', function ($required, $order = null, $context = '') {
-    if ($order instanceof WC_Order && $order->get_payment_method() === 'codi' && $order->has_status('pending')) {
+    if ($context === 'order-received' && $order instanceof WC_Order
+        && $order->get_payment_method() === 'codi' && $order->has_status('pending')) {
         return false;
     }
     return $required;
 }, 10, 3);
 
-// "You have a pending payment" bar on every store page, so a customer who left the payment page
-// can get back to it. The payment page stores "<order id>.<order key>" in a cookie (codi.js).
-add_action('wp_footer', function () {
-    if (empty($_COOKIE['codi_pending']) || !function_exists('wc_get_order') || is_order_received_page()) {
+// WooCommerce shows the full order to anyone with the link for 10 minutes after the purchase. These
+// links are meant to be shared, so for other visitors that grace period doesn't apply.
+add_filter('woocommerce_order_email_verification_grace_period', function ($seconds, $order = null) {
+    return $order instanceof WC_Order && $order->get_payment_method() === 'codi' && !codi_checkout_viewer_is_buyer($order)
+        ? 0 : $seconds;
+}, 10, 2);
+
+/** The buyer: their account, the browser session that placed the order, or the store's staff. */
+function codi_checkout_viewer_is_buyer(WC_Order $order): bool
+{
+    if (current_user_can('read_private_shop_orders')) {
+        return true;
+    }
+    if ($order->get_customer_id()) {
+        return $order->get_customer_id() === get_current_user_id();
+    }
+    $customer = WC()->session ? WC()->session->get('customer') : null;
+    $email = (string) ($customer['email'] ?? '');
+    return $email !== '' && strcasecmp($email, $order->get_billing_email('edit')) === 0;
+}
+
+// On the payment page of someone else's order, blank the buyer's personal data at the source, so it
+// doesn't depend on the theme or on which checkout templates the store uses.
+add_action('template_redirect', function () {
+    if (!function_exists('is_order_received_page') || !is_order_received_page()) {
         return;
     }
-    [$id, $key] = array_pad(explode('.', sanitize_text_field(wp_unslash($_COOKIE['codi_pending'])), 2), 2, '');
-    $order = wc_get_order(absint($id));
-    if (!$order || !hash_equals($order->get_order_key(), $key) || $order->get_payment_method() !== 'codi'
-        || !$order->has_status('pending')) {
-        echo "<script>document.cookie='codi_pending=; path=/; max-age=0; SameSite=Lax';</script>";
+    $order = wc_get_order(absint(get_query_var('order-received')));
+    if ($order instanceof WC_Order && $order->get_payment_method() === 'codi' && !codi_checkout_viewer_is_buyer($order)
+        && $order->has_status('pending')) {
+        codi_checkout_hide_buyer_data($order->get_id());
+    }
+});
+
+function codi_checkout_hide_buyer_data(int $order_id): void
+{
+    $blank = fn($value, $order) => $order->get_id() === $order_id ? '' : $value;
+    foreach (['billing', 'shipping'] as $type) {
+        foreach (['first_name', 'last_name', 'company', 'address_1', 'address_2', 'city', 'state', 'postcode', 'country', 'email', 'phone'] as $prop) {
+            add_filter("woocommerce_order_get_{$type}_{$prop}", $blank, 99, 2);
+        }
+        add_filter("woocommerce_order_get_formatted_{$type}_address",
+            fn($address, $raw, $order) => $order->get_id() === $order_id ? '' : $address, 99, 3);
+    }
+    add_filter('woocommerce_order_get_customer_note', $blank, 99, 2);
+    add_filter('woocommerce_get_order_address',
+        fn($address, $type, $order) => $order->get_id() === $order_id ? array_map(fn() => '', $address) : $address, 99, 3);
+    // Their (now empty) sections, and the form to create an account with the buyer's email.
+    add_filter('render_block', fn($html, $block) => preg_match(
+        '~^woocommerce/order-confirmation-(billing|shipping|additional-fields|create-account)~', (string) ($block['blockName'] ?? '')
+    ) ? '' : $html, 99, 2);
+}
+
+// "You have a pending payment" bar on every store page, so a customer who left the payment page
+// can get back to it. The payment page stores "<order id>.<order key>" in a cookie (codi.js).
+// The page itself is the same for everyone (it may be in a page cache): each browser asks for its own
+// pending payment, and nothing about the order is written in the HTML.
+add_action('wp_ajax_codi_pending', 'codi_checkout_ajax_pending');
+add_action('wp_ajax_nopriv_codi_pending', 'codi_checkout_ajax_pending');
+
+function codi_checkout_ajax_pending()
+{
+    // phpcs:disable WordPress.Security.NonceVerification -- read-only, authorized by the order key; a nonce would expire in cached pages
+    $order = wc_get_order(absint($_POST['order_id'] ?? 0));
+    $key = sanitize_text_field(wp_unslash($_POST['key'] ?? ''));
+    // phpcs:enable WordPress.Security.NonceVerification
+    if (!$order instanceof WC_Order || !hash_equals($order->get_order_key(), $key)
+        || $order->get_payment_method() !== 'codi' || !$order->has_status('pending')) {
+        wp_send_json_error(null, 404);
+    }
+    wp_send_json_success([
+        /* translators: %s: order number */
+        'text' => sprintf(__('You have a pending CoDi payment for order #%s', 'codi-checkout'), $order->get_order_number()),
+        'url' => $order->get_checkout_order_received_url(),
+    ]);
+}
+
+add_action('wp_footer', function () {
+    if (!function_exists('is_order_received_page') || is_order_received_page()) {
         return;
     }
     ?>
-    <div id="codi-pending-bar" role="status" style="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:99999;display:flex;gap:12px;align-items:center;max-width:calc(100% - 24px);background:#111;color:#fff;padding:10px 12px 10px 16px;border-radius:999px;box-shadow:0 6px 24px rgba(0,0,0,.25);font-size:15px">
-        <span>⏳ <?php /* translators: %s: order number */ echo esc_html(sprintf(__('You have a pending CoDi payment for order #%s', 'codi-checkout'), $order->get_order_number())); ?></span>
-        <a href="<?php echo esc_url($order->get_checkout_order_received_url()); ?>" style="background:#fff;color:#111;padding:6px 14px;border-radius:999px;font-weight:600;text-decoration:none;white-space:nowrap"><?php esc_html_e('Go to my payment', 'codi-checkout'); ?></a>
+    <div id="codi-pending-bar" role="status" hidden style="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:99999;gap:12px;align-items:center;max-width:calc(100% - 24px);background:#111;color:#fff;padding:10px 12px 10px 16px;border-radius:999px;box-shadow:0 6px 24px rgba(0,0,0,.25);font-size:15px">
+        <span></span>
+        <a href="#" style="background:#fff;color:#111;padding:6px 14px;border-radius:999px;font-weight:600;text-decoration:none;white-space:nowrap"><?php esc_html_e('Go to my payment', 'codi-checkout'); ?></a>
     </div>
+    <script>
+    (function () {
+        var m = document.cookie.match(/(?:^|; )codi_pending=(\d+)\.([^;]+)/);
+        if (!m) return;
+        fetch(<?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>, { method: 'POST', credentials: 'same-origin',
+            body: new URLSearchParams({ action: 'codi_pending', order_id: m[1], key: m[2] }) })
+            .then(function (r) {
+                if (r.status === 404) document.cookie = 'codi_pending=; path=/; max-age=0; SameSite=Lax';
+                return r.json();
+            })
+            .then(function (r) {
+                if (!r.success) return;
+                var bar = document.getElementById('codi-pending-bar');
+                bar.querySelector('span').textContent = '⏳ ' + r.data.text;
+                bar.querySelector('a').href = r.data.url;
+                bar.hidden = false;
+                bar.style.display = 'flex';
+            })
+            .catch(function () {});
+    })();
+    </script>
     <?php
 });
 
@@ -283,7 +406,7 @@ add_action('admin_notices', function () {
     if (sanitize_key(wp_unslash($_GET['section'] ?? '')) === 'codi') { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only check of the current admin screen
         return;
     }
-    $missing = !$gw->get_option('backend_url') || !$gw->get_option('store_key');
+    $missing = !$gw->get_option('backend_url') || codi_checkout_store_key() === '';
     $currency = function_exists('get_woocommerce_currency') && get_woocommerce_currency() !== 'MXN';
     if (!$missing && !$currency) {
         return;

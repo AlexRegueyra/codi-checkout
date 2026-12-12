@@ -3,6 +3,7 @@
 // "new QR codes for who hasn't paid" → only person 2 gets a new QR → paying it completes the order.
 $opt = 'woocommerce_codi_settings';
 $saved = get_option($opt);
+$saved_key = get_option('codi_checkout_store_key');
 update_option($opt, array_merge($saved, ['backend_url' => 'http://host.docker.internal:8787', 'store_key' => 'dev-store-key']));
 WC()->payment_gateways()->init();
 $g = WC()->payment_gateways()->payment_gateways()['codi'];
@@ -31,4 +32,5 @@ try {
     $ok("pedido pagado ({$o->get_status()}) sin sobrepago", $o->is_paid() && (float) $g->fetch_charge($o)['overpaid'] === 0.0);
 } finally {
     update_option($opt, $saved);
+    update_option('codi_checkout_store_key', $saved_key, false);
 }

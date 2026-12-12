@@ -4,6 +4,7 @@
 // Run: docker compose run --rm -v "$PWD/scripts:/scripts" --entrypoint php cli -d memory_limit=1G /usr/local/bin/wp eval-file /scripts/e2e-resplit.php
 $opt = 'woocommerce_codi_settings';
 $saved = get_option($opt);
+$saved_key = get_option('codi_checkout_store_key');
 update_option($opt, array_merge($saved, ['backend_url' => 'http://host.docker.internal:8787', 'store_key' => 'dev-store-key']));
 WC()->payment_gateways()->init();
 $g = WC()->payment_gateways()->payment_gateways()['codi'];
@@ -41,4 +42,5 @@ try {
     echo "pedido #{$o->get_id()}\n";
 } finally {
     update_option($opt, $saved);
+    update_option('codi_checkout_store_key', $saved_key, false);
 }
