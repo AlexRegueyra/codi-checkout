@@ -20,7 +20,14 @@ wp core is-installed 2>/dev/null || wp core install \
 
 wp language core install es_MX --activate || true
 wp plugin install woocommerce --activate
-wp plugin activate codi-checkout
+# The first WP-CLI run after installing WooCommerce can end without doing anything (seen with 11.3.2,
+# exit code 0), so check the result instead of trusting the command.
+for try in 1 2 3 4 5; do
+  wp plugin activate codi-checkout || true
+  wp plugin is-active codi-checkout && break
+  [ "$try" -lt 5 ] || { echo "codi-checkout could not be activated" >&2; exit 1; }
+  sleep 3
+done
 wp language plugin install woocommerce es_MX || true
 wp language theme install --all es_MX || true
 
