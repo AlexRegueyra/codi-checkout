@@ -16,6 +16,9 @@ REPO_URL = "https://github.com/AlexRegueyra/codi-checkout.git"
 # instance and wipe the store. Update it only when rebuilding the demo on purpose.
 DEMO_AMI = {"us-east-2": "ami-0596503922ff21103"}
 
+SERVERS = ["Store", "Store2"]  # "Store" (plugin 0.6.1) is kept for rollback until judging ends
+LIVE_SERVER = "Store"
+
 
 class CodiCheckoutDemoStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, *, api_url: str, **kwargs) -> None:
@@ -33,7 +36,7 @@ class CodiCheckoutDemoStack(Stack):
             actions=["ssm:GetParameter"],
             resources=[self.format_arn(service="ssm", resource="parameter", resource_name="codi-checkout/store-key")]))
         role.add_to_policy(iam.PolicyStatement(
-            actions=["ssm:PutParameter"],
+            actions=["ssm:GetParameter", "ssm:PutParameter"],
             resources=[self.format_arn(service="ssm", resource="parameter", resource_name="codi-checkout/demo-credentials")]))
 
         eip = ec2.CfnEIP(self, "Ip")
@@ -47,15 +50,18 @@ class CodiCheckoutDemoStack(Stack):
             "bash /root/bootstrap.sh",
         )
 
-        instance = ec2.Instance(
-            self, "Store", vpc=vpc, security_group=sg, role=role,
+        # Blue/green: the new server installs itself from GitHub while the old one keeps serving; then
+        # the fixed IP moves to LIVE_SERVER and the URL stays the same.
+        servers = {name: ec2.Instance(
+            self, name, vpc=vpc, security_group=sg, role=role,
             instance_type=ec2.InstanceType("t3.small"),
             machine_image=ec2.MachineImage.generic_linux(DEMO_AMI),
             block_devices=[ec2.BlockDevice(device_name="/dev/xvda",
                                            volume=ec2.BlockDeviceVolume.ebs(20, volume_type=ec2.EbsDeviceVolumeType.GP3))],
             user_data=user_data,
             require_imdsv2=True,
-        )
+        ) for name in SERVERS}
+        instance = servers[LIVE_SERVER]
         ec2.CfnEIPAssociation(self, "IpAssoc", allocation_id=eip.attr_allocation_id, instance_id=instance.instance_id)
 
         # Self-healing: if AWS hardware fails, move the instance to healthy hardware (same IP, same
