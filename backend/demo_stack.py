@@ -17,7 +17,7 @@ REPO_URL = "https://github.com/AlexRegueyra/codi-checkout.git"
 DEMO_AMI = {"us-east-2": "ami-0596503922ff21103"}
 
 SERVERS = ["Store", "StoreB"]  # "Store" (plugin 0.6.1) is kept for rollback until judging ends
-LIVE_SERVER = "Store"
+LIVE_SERVER = "StoreB"
 
 
 class CodiCheckoutDemoStack(Stack):
