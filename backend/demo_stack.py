@@ -16,8 +16,8 @@ REPO_URL = "https://github.com/AlexRegueyra/codi-checkout.git"
 # instance and wipe the store. Update it only when rebuilding the demo on purpose.
 DEMO_AMI = {"us-east-2": "ami-0596503922ff21103"}
 
-SERVERS = ["Store", "StoreB"]  # "Store" (plugin 0.6.1) is kept for rollback until judging ends
-LIVE_SERVER = "StoreB"
+SERVERS = ["Store", "StoreB", "StoreC"]  # the ones not live are stopped, kept for rollback until judging ends
+LIVE_SERVER = "StoreC"
 
 
 class CodiCheckoutDemoStack(Stack):
