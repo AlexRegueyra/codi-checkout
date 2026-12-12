@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CoDi Checkout for WooCommerce
  * Description: Accept CoDi payments (Banco de México QR and push) through the Pey API, with no card fees. Includes split payments.
- * Version: 0.6.2
+ * Version: 0.6.3
  * Requires at least: 6.4
  * Requires PHP: 8.0
  * License: MIT
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('CODI_CHECKOUT_URL', plugin_dir_url(__FILE__));
-define('CODI_CHECKOUT_VERSION', '0.6.2');
+define('CODI_CHECKOUT_VERSION', '0.6.3');
 
 add_action('init', function () {
     // Bundled translations (the plugin is not hosted on WordPress.org, so WordPress won't fetch them).
@@ -80,13 +80,21 @@ function codi_checkout_store_key(): string
 
 // However the settings are saved (form, REST API, WP-CLI), take the key out. Empty means "keep it".
 // Late priority: filters that reject the change run first.
-add_filter('pre_update_option_woocommerce_codi_settings', function ($settings) {
-    if (is_array($settings) && !empty($settings['store_key'])) {
+// The key belongs to one backend: pointing the store somewhere else forgets it, so it can't be sent to
+// another server by changing only the address.
+add_filter('pre_update_option_woocommerce_codi_settings', function ($settings, $old = []) {
+    if (!is_array($settings)) {
+        return $settings;
+    }
+    $url = fn($s) => untrailingslashit(trim((string) (is_array($s) ? ($s['backend_url'] ?? '') : '')));
+    if (!empty($settings['store_key'])) {
         update_option('codi_checkout_store_key', trim((string) $settings['store_key']), false);
         $settings['store_key'] = '';
+    } elseif ($url($settings) !== $url($old)) {
+        delete_option('codi_checkout_store_key');
     }
     return $settings;
-}, 99);
+}, 99, 2);
 
 // Upgrade from versions that kept the key inside the settings.
 add_action('init', function () {
@@ -364,10 +372,13 @@ add_action('wp_footer', function () {
     <?php
 });
 
-// Never let a customer cancel an order that already received part of its payment.
+// Only the buyer can cancel, and never an order that already received part of its payment.
 add_filter('woocommerce_valid_order_statuses_for_cancel', function ($statuses, $order = null) {
     if (!$order || $order->get_payment_method() !== 'codi' || !($gateway = codi_checkout_gateway())) {
         return $statuses;
+    }
+    if (!codi_checkout_viewer_is_buyer($order)) {
+        return []; // friends with the shared link can pay, not cancel
     }
     try {
         $charge = $gateway->fetch_charge($order);

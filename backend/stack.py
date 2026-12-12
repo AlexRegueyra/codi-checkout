@@ -18,7 +18,7 @@ class CodiCheckoutStack(Stack):
             partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
             removal_policy=RemovalPolicy.DESTROY,  # hackathon project: `cdk destroy` cleans everything
-            time_to_live_attribute="ttl",  # per-phone push counters expire by themselves
+            time_to_live_attribute="ttl",  # push counters and old charges delete themselves
         )
 
         fn = _lambda.Function(

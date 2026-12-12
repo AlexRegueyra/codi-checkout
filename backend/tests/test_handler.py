@@ -399,3 +399,49 @@ def test_pushes_to_one_phone_are_limited(h):
     assert split(h, c["chargeId"], 2, ["5587654321", ""])[1]["parts"][0]["kind"] == "push"
     items = boto3.resource("dynamodb").Table("charges").scan()["Items"]
     assert not any(phone in json.dumps(i, default=str) for i in items)
+
+
+def test_payment_survives_a_failed_write(h, monkeypatch):
+    """If the database fails while recording a payment, the provider's retry must still count it."""
+    _, c = create(h, 100)
+    client = h.TABLE.meta.client
+    real = client.transact_write_items
+
+    def down(**_):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(client, "transact_write_items", down)
+    with pytest.raises(RuntimeError):
+        signed_webhook(h, payment(c["chargeId"], "tx1", 100))
+    assert get(h, c["chargeId"])["paidTotal"] == 0
+    monkeypatch.setattr(client, "transact_write_items", real)
+    signed_webhook(h, payment(c["chargeId"], "tx1", 100))
+    got = get(h, c["chargeId"])
+    assert got["status"] == "PAID" and got["paidTotal"] == 100 and len(got["transactions"]) == 1
+
+
+def test_simultaneous_payments_are_all_counted(h, monkeypatch):
+    _, c = create(h, 100)
+    client = h.TABLE.meta.client
+    real = client.transact_write_items
+    state = {"nested": False}
+
+    def race(**kw):
+        if not state["nested"]:  # another payment is recorded between our read and our write
+            state["nested"] = True
+            signed_webhook(h, payment(c["chargeId"], "tx-other", 60))
+        return real(**kw)
+
+    monkeypatch.setattr(client, "transact_write_items", race)
+    signed_webhook(h, payment(c["chargeId"], "tx-mine", 40))
+    got = get(h, c["chargeId"])
+    assert got["status"] == "PAID" and got["paidTotal"] == 100 and len(got["transactions"]) == 2
+    assert got["refunds"] == []
+
+
+def test_records_expire(h):
+    _, c = create(h, 100)
+    signed_webhook(h, payment(c["chargeId"], "tx1", 100))
+    limit = time.time() + (h.RETENTION_DAYS + 1) * 86400
+    items = h.TABLE.scan()["Items"]
+    assert len(items) == 3 and all(time.time() < int(i["ttl"]) < limit for i in items)

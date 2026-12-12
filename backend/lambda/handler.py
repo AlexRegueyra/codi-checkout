@@ -41,6 +41,10 @@ MAX_PARTS = 10
 # customer must not be able to use it to flood someone's bank app.
 MAX_SPLIT_ROUNDS = 3          # first split + 2 changes of plan per charge
 PUSHES_PER_PHONE_PER_HOUR = 3  # across all charges; beyond this the person gets a QR instead
+PAYMENT_WRITE_ATTEMPTS = 6     # people sharing a bill can pay at the same moment
+# Charges hold personal data (last digits of phones, and the CLABE of whoever is owed a refund).
+# DynamoDB deletes them by itself after this time; the store's order keeps its own notes.
+RETENTION_DAYS = 90
 PUSH_LIMITED_MESSAGE = "Este celular ya recibió varias solicitudes de cobro en la última hora; esta parte se paga con QR."
 
 _params = {}
@@ -60,6 +64,10 @@ def secret(name, default=None):
         value = default
     _params[name] = (value, time.time())
     return value
+
+
+def keep_until():
+    return int(time.time()) + RETENTION_DAYS * 86400
 
 
 def provider():
@@ -111,7 +119,7 @@ def store_options(data):
 
 
 def link_ref(prov, ref, charge_id, part=None, round_=0):
-    item = {"pk": f"ref#{prov}#{ref}", "chargeId": charge_id, "round": round_}
+    item = {"pk": f"ref#{prov}#{ref}", "chargeId": charge_id, "round": round_, "ttl": keep_until()}
     if part is not None:
         item["part"] = part
     TABLE.put_item(Item=item)
@@ -165,6 +173,7 @@ def create_charge(event):
         "createdAt": now,
         "expiresAt": now + opts["expires_in"],
         "transactions": [],
+        "ttl": keep_until(),
     }
     TABLE.put_item(Item=item)
     link_ref(p.name, qr["ref"], charge_id)
@@ -329,11 +338,17 @@ def renew_parts(event, charge_id):
         renewed += 1
     if not renewed:
         return resp(409, {"error": "nothing to renew"})
-    TABLE.update_item(
-        Key={"pk": f"charge#{charge_id}"},
-        UpdateExpression="SET parts = :p, expiresAt = :e",
-        ExpressionAttributeValues={":p": parts, ":e": int(time.time()) + expires_in},
-    )
+    try:
+        TABLE.update_item(
+            Key={"pk": f"charge#{charge_id}"},
+            UpdateExpression="SET parts = :p, expiresAt = :e, #ttl = :ttl",
+            ConditionExpression="paidTotal = :before",  # a payment that just came in must not be overwritten
+            ExpressionAttributeNames={"#ttl": "ttl"},
+            ExpressionAttributeValues={":p": parts, ":e": int(time.time()) + expires_in, ":ttl": keep_until(),
+                                       ":before": item["paidTotal"]},
+        )
+    except TABLE.meta.client.exceptions.ConditionalCheckFailedException:
+        return resp(409, {"error": "a payment just arrived, try again"})
     return resp(200, {"chargeId": charge_id, "parts": parts})
 
 
@@ -379,56 +394,75 @@ def provider_webhook(event, name):
         print(json.dumps({"webhook": "unknown_charge", "refs": payment.refs}))
         return resp(200, {"ignored": "unknown charge"})
 
-    # Idempotency: each transaction is applied once, even if the provider redelivers.
-    try:
-        TABLE.put_item(
-            Item={"pk": f"tx#{name}#{payment.transaction_id}", "chargeId": charge_id,
-                  "amount": payment.amount},
-            ConditionExpression="attribute_not_exists(pk)",
-        )
-    except TABLE.meta.client.exceptions.ConditionalCheckFailedException:
-        return resp(200, {"duplicate": payment.transaction_id})
+    result = apply_payment(name, payment, charge_id, part, round_)
+    if result is None:
+        print(json.dumps({"webhook": "unknown_charge", "chargeId": charge_id}))
+        return resp(200, {"ignored": "unknown charge"})
+    return resp(200, result)
 
-    updated = TABLE.update_item(
-        Key={"pk": f"charge#{charge_id}"},
-        UpdateExpression="SET paidTotal = paidTotal + :a, transactions = list_append(transactions, :t)",
-        ExpressionAttributeValues={
-            ":a": payment.amount,
+
+def apply_payment(prov, payment, charge_id, part, round_):
+    """Record a payment exactly once. The "already applied" mark and the charge change are written in one
+    transaction: if anything fails nothing is saved, the provider gets an error and its retry works.
+    Returns None if the charge doesn't exist."""
+    for attempt in range(PAYMENT_WRITE_ATTEMPTS):
+        charge = TABLE.get_item(Key={"pk": f"charge#{charge_id}"}, ConsistentRead=True).get("Item")
+        if not charge:
+            return None
+        total = charge["paidTotal"] + payment.amount
+        status = "PAID" if total >= charge["amount"] else "PARTIAL"
+        names = {"#s": "status"}
+        values = {
+            ":s": status, ":total": total, ":before": charge["paidTotal"], ":round": charge.get("splitRound", 0),
             ":t": [{"transactionId": payment.transaction_id, "amount": payment.amount,
                     "datePaid": payment.date_paid, "round": round_}],
-        },
-        ReturnValues="ALL_NEW",
-    )["Attributes"]
-
-    status = "PAID" if updated["paidTotal"] >= updated["amount"] else "PARTIAL"
-    expr, values = "SET #s = :s", {":s": status}
-    current = part is not None and round_ == int(updated.get("splitRound", 0))
-    parts = updated.get("parts") or []
-    idx = next((i for i, p_ in enumerate(parts) if str(p_["part"]) == str(part)), None) if current else None
-    if idx is not None and not parts[idx].get("paid"):
-        expr += f", parts[{idx}].paid = :t"
-        values[":t"] = True
-    # Payments that don't settle an open share still count (an old request paid after a
-    # re-split, the full-order QR paid after splitting…). If the order ends up over-paid,
-    # record what to give back and to whom: providers can't refund through the API.
-    over = min(payment.amount, updated["paidTotal"] - updated["amount"])
-    if over > 0:
-        m = payment.metadata
-        expr += ", refunds = list_append(if_not_exists(refunds, :empty), :r)"
-        values[":empty"] = []
-        values[":r"] = [{"transactionId": payment.transaction_id, "amount": over,
-                         "clabe": str(m.get("clabe") or ""), "bankCode": str(m.get("bankCode") or ""),
-                         "trackingKey": str(m.get("trackingKey") or "")}]
-        print(json.dumps({"webhook": "overpaid", "chargeId": charge_id, "amount": str(over)}))
-    TABLE.update_item(
-        Key={"pk": f"charge#{charge_id}"},
-        UpdateExpression=expr,
-        ExpressionAttributeNames={"#s": "status"},
-        ExpressionAttributeValues=values,
-    )
-    print(json.dumps({"webhook": "applied", "chargeId": charge_id, "status": status,
-                      "amount": str(payment.amount)}))
-    return resp(200, {"chargeId": charge_id, "status": status})
+        }
+        expr = "SET #s = :s, paidTotal = :total, transactions = list_append(transactions, :t)"
+        current = part is not None and round_ == int(charge.get("splitRound", 0))
+        parts = charge.get("parts") or []
+        idx = next((i for i, p_ in enumerate(parts) if str(p_["part"]) == str(part)), None) if current else None
+        if idx is not None and not parts[idx].get("paid"):
+            expr += f", parts[{idx}].paid = :yes"
+            values[":yes"] = True
+        # Payments that don't settle an open share still count (an old request paid after a
+        # re-split, the full-order QR paid after splitting…). If the order ends up over-paid,
+        # record what to give back and to whom: providers can't refund through the API.
+        over = min(payment.amount, total - charge["amount"])
+        if over > 0:
+            m = payment.metadata
+            expr += ", refunds = list_append(if_not_exists(refunds, :empty), :r)"
+            values[":empty"] = []
+            values[":r"] = [{"transactionId": payment.transaction_id, "amount": over,
+                             "clabe": str(m.get("clabe") or ""), "bankCode": str(m.get("bankCode") or ""),
+                             "trackingKey": str(m.get("trackingKey") or "")}]
+        # Only if the charge is still as we read it (another payment or a new split may have come in).
+        same = "paidTotal = :before AND " + (
+            "splitRound = :round" if "splitRound" in charge else "attribute_not_exists(splitRound)")
+        if "splitRound" not in charge:
+            del values[":round"]
+        try:
+            TABLE.meta.client.transact_write_items(TransactItems=[
+                {"Put": {"TableName": TABLE.name,
+                         "Item": {"pk": f"tx#{prov}#{payment.transaction_id}", "chargeId": charge_id,
+                                  "amount": payment.amount, "ttl": keep_until()},
+                         "ConditionExpression": "attribute_not_exists(pk)"}},
+                {"Update": {"TableName": TABLE.name, "Key": {"pk": f"charge#{charge_id}"},
+                            "UpdateExpression": expr, "ConditionExpression": same,
+                            "ExpressionAttributeNames": names, "ExpressionAttributeValues": values}},
+            ])
+        except TABLE.meta.client.exceptions.TransactionCanceledException as e:
+            reasons = [r.get("Code") for r in e.response.get("CancellationReasons", [])]
+            if reasons and reasons[0] == "ConditionalCheckFailed":
+                return {"duplicate": payment.transaction_id}
+            if attempt == PAYMENT_WRITE_ATTEMPTS - 1:
+                raise
+            time.sleep(0.05 * 2 ** attempt)
+            continue
+        if over > 0:
+            print(json.dumps({"webhook": "overpaid", "chargeId": charge_id, "amount": str(over)}))
+        print(json.dumps({"webhook": "applied", "chargeId": charge_id, "status": status,
+                          "amount": str(payment.amount)}))
+        return {"chargeId": charge_id, "status": status}
 
 
 def handler(event, _context):

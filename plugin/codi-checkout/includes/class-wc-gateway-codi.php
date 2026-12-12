@@ -53,7 +53,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                 'type' => 'password',
                 // Kept apart from these settings and never sent back to the browser: see codi_checkout_store_key().
                 'description' => codi_checkout_store_key() !== ''
-                    ? __('Saved. It is never shown again; leave this empty to keep it, or type a new one to replace it.', 'codi-checkout')
+                    ? __('Saved. It is never shown again; leave this empty to keep it, or type a new one to replace it. If you change the backend URL, enter the key again.', 'codi-checkout')
                     : __('The value stored in /codi-checkout/store-key.', 'codi-checkout'),
                 'placeholder' => codi_checkout_store_key() !== '' ? '••••••••••••' : '',
                 'custom_attributes' => ['autocomplete' => 'new-password'],
@@ -178,7 +178,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
             $error = $data['error'] ?? "HTTP $code";
             // 4xx explain what the customer can fix (e.g. a phone without CoDi); the rest is internal.
             $internal = $code >= 500 || in_array($code, [401, 403], true);
-            throw new Exception(esc_html($internal ? $this->connection_error($error) : $error));
+            throw new Exception(esc_html($internal ? $this->connection_error($error) : $error), (int) $code);
         }
         return $data;
     }
@@ -225,7 +225,14 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         if ((int) $order->get_meta('_codi_expires_at') > time()) {
             return true;
         }
-        $current = $this->api('GET', '/charges/' . rawurlencode($charge_id));
+        try {
+            $current = $this->api('GET', '/charges/' . rawurlencode($charge_id));
+        } catch (Exception $e) {
+            if ($e->getCode() === 404) {
+                return false; // the backend deletes old charges after 90 days
+            }
+            throw $e;
+        }
         return $current['status'] !== 'PENDING' || (float) $current['paidTotal'] > 0;
     }
 
@@ -258,6 +265,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
             'concept' => sprintf(__('Order %s', 'codi-checkout'), $order->get_order_number()),
         ]);
         $order->update_meta_data('_codi_charge_id', $charge['chargeId']);
+        $order->update_meta_data('_codi_amount', (string) $order->get_total());
         $order->update_meta_data('_codi_qr_image', $charge['qrImage'] ?? '');
         $order->update_meta_data('_codi_expires_at', $charge['expiresAt']);
         $order->delete_meta_data('_codi_parts');
@@ -265,16 +273,23 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         return $charge;
     }
 
+    /** The order's total is no longer what its QR codes charge (the store edited the order). */
+    private function total_changed($order)
+    {
+        $charged = $order->get_meta('_codi_amount');
+        return $charged !== '' && abs((float) $charged - (float) $order->get_total()) > 0.004;
+    }
+
     /** Issue a fresh QR for an unpaid order whose codes expired. Refuses if any money arrived. */
     public function renew_charge($order)
     {
-        if ($order->is_paid() || $order->get_payment_method() !== $this->id) {
+        if (!$order->has_status(['pending', 'failed']) || $order->get_payment_method() !== $this->id) {
             throw new Exception(esc_html__('This order no longer needs payment.', 'codi-checkout'));
         }
         if ((int) $order->get_meta('_codi_expires_at') > time()) {
             throw new Exception(esc_html__('Your code is still valid.', 'codi-checkout'));
         }
-        if ($order->get_meta('_codi_parts')) {
+        if ($order->get_meta('_codi_parts') && !$this->total_changed($order)) {
             // Split bill: keep who already paid, new QR codes only for the rest.
             $res = $this->api('POST', '/charges/' . rawurlencode($order->get_meta('_codi_charge_id')) . '/renew-parts', $this->store_options());
             $order->update_meta_data('_codi_parts', $res['parts']);
@@ -297,6 +312,9 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
     {
         if ($order->is_paid() || !$order->has_status('pending')) {
             throw new Exception(esc_html__('This order can no longer be split.', 'codi-checkout'));
+        }
+        if ($this->total_changed($order)) {
+            throw new Exception(esc_html__('The store changed the total of this order. When the current code expires you can generate a new one with the right amount.', 'codi-checkout'));
         }
         $resplit = (bool) $order->get_meta('_codi_parts');
         $charge_id = $order->get_meta('_codi_charge_id');
@@ -356,6 +374,10 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                 // keep the money and the sale, and tell the store.
                 $fresh->update_status('pending', __('CoDi payment arrived after the order was cancelled; reopening it.', 'codi-checkout'));
             }
+            if (!$fresh->is_paid() && (float) $charge['paidTotal'] < (float) $fresh->get_total() - 0.004) {
+                $this->hold_underpaid($fresh, (float) $charge['paidTotal']);
+                return ['status' => 'REVIEW'];
+            }
             if (!$fresh->is_paid()) {
                 $tx = end($charge['transactions']);
                 $fresh->payment_complete($tx['transactionId'] ?? '');
@@ -369,6 +391,19 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
             'amount' => $charge['amount'],
             'parts' => array_map(fn($p) => ['part' => $p['part'], 'paid' => !empty($p['paid'])], $charge['parts'] ?? []),
         ];
+    }
+
+    /** The order's total went up after its QR was created: keep the money, but don't ship until the store decides. */
+    private function hold_underpaid($order, $paid)
+    {
+        if (!$order->has_status(['pending', 'failed'])) {
+            return; // already on hold, or the store moved it somewhere else
+        }
+        $order->update_meta_data('_codi_underpaid', (string) $paid);
+        $order->update_status('on-hold', sprintf(
+            /* translators: 1: amount received, 2: order total */
+            __('⚠️ CoDi payment received for $%1$s MXN, but the order total is $%2$s MXN (it changed after the QR was created). Collect the difference or adjust the order before shipping.', 'codi-checkout'),
+            number_format($paid, 2), number_format((float) $order->get_total(), 2)));
     }
 
     /**
@@ -419,6 +454,12 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
         if (!$order || $order->is_paid() || $order->has_status('cancelled')) {
             return;
         }
+        if ($order->has_status('on-hold') && $order->get_meta('_codi_underpaid')) {
+            echo '<section class="codi-box" id="codi-box"><h2>' . esc_html__('Pay with CoDi', 'codi-checkout') . '</h2><p class="codi-status">'
+                . esc_html__('We received your payment, but it does not match the current total of the order. The store will contact you.', 'codi-checkout') . '</p></section>';
+            return;
+        }
+        $changed = $this->total_changed($order);
         $img = $order->get_meta('_codi_qr_image');
         $parts = $order->get_meta('_codi_parts');
         $total = (float) $order->get_total();
@@ -437,7 +478,9 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
             <h2><?php esc_html_e('Pay with CoDi', 'codi-checkout'); ?></h2>
             <p class="codi-amount">$<?php echo esc_html(number_format($total, 2)); ?> MXN</p>
 
-            <?php if ($parts) : ?>
+            <?php if ($changed) : ?>
+                <p class="codi-status" id="codi-status" aria-live="polite"><?php esc_html_e('The store changed the total of this order. When the current code expires you can generate a new one with the right amount.', 'codi-checkout'); ?></p>
+            <?php elseif ($parts) : ?>
                 <div class="codi-progress" aria-hidden="true"><span id="codi-bar"></span></div>
                 <p class="codi-status" id="codi-status" aria-live="polite"><?php esc_html_e('Waiting for payments…', 'codi-checkout'); ?></p>
                 <div class="codi-parts">
@@ -479,7 +522,7 @@ class WC_Gateway_CoDi extends WC_Payment_Gateway
                 <?php $this->render_split_form(__('Paying as a group? Split the bill', 'codi-checkout')); ?>
             <?php endif; ?>
             <p class="codi-timer" id="codi-timer"></p>
-            <?php if (!array_filter((array) $parts, fn($p) => !empty($p['paid']))) : ?>
+            <?php if (codi_checkout_viewer_is_buyer($order) && !array_filter((array) $parts, fn($p) => !empty($p['paid']))) : ?>
                 <p class="codi-cancel" id="codi-cancel"><a href="<?php echo esc_url($order->get_cancel_order_url(wc_get_cart_url())); ?>"
                    onclick="return confirm(<?php echo esc_attr(wp_json_encode(__('Cancel this order? The QR codes will stop working.', 'codi-checkout'))); ?>)"><?php esc_html_e('I don’t want to pay — cancel order', 'codi-checkout'); ?></a></p>
             <?php endif; ?>

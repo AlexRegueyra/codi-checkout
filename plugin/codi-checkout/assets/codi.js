@@ -42,7 +42,10 @@
         if (cancel && Number(d.paidTotal) > 0) cancel.remove();
         var resplit = document.querySelector('.codi-parts ~ #codi-split');
         if (resplit && Number(d.paidTotal) > 0) resplit.remove();
-        if (d.status === 'PAID') {
+        if (d.status === 'REVIEW') { // paid, but the store changed the total: the page explains it
+          done = true;
+          location.reload();
+        } else if (d.status === 'PAID') {
           done = true;
           document.cookie = cookie + 0;
           document.getElementById('codi-box').classList.add('codi-paid');

@@ -4,7 +4,7 @@ Tags: codi, payments, mexico, qr, split payments
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.6.2
+Stable tag: 0.6.3
 License: MIT
 License URI: https://opensource.org/licenses/MIT
 
@@ -34,6 +34,7 @@ This plugin sends data to **your own backend** (the URL you set in the settings)
 
 * What is sent, and when: when a customer chooses CoDi at checkout, the order number and total; when they split the bill, the number of people and the phone numbers they enter (only to send the payment request); the payment page then asks for the charge status every few seconds.
 * The backend sends the charge to Pey (https://pey.mx). Pey's terms and privacy policy apply: https://pey.mx
+* What your backend keeps: the charge, its amount, the last 4 digits of the phones used to split and, when money must be returned, the payer's CLABE. It is deleted automatically after 90 days. The notes on the order stay in your store.
 
 No data is sent until the store owner sets the backend URL and the customer chooses CoDi.
 
@@ -58,6 +59,13 @@ The payment is confirmed by webhook and by a periodic check, so the order is upd
 CoDi has no automatic refunds through the provider. When money must be returned, the order shows the amount and the payer's account so the store can send a transfer.
 
 == Changelog ==
+
+= 0.6.3 =
+* An order is only completed if the CoDi payment covers its current total. If the store changed the total after the QR was created, the order goes on hold with a note.
+* Changing the backend URL forgets the store key, so the key can't be sent to another server.
+* Friends with the shared payment link can no longer cancel the order.
+* Deleting the plugin removes its settings and the store key.
+* Backend (redeploy it to get these): a payment notification is never lost if the database fails, simultaneous payments are all counted, and charges are deleted after 90 days.
 
 = 0.6.2 =
 * Privacy: friends who open a shared payment link only see the payment, never the buyer's name, email, phone, address or notes.
